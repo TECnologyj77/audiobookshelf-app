@@ -1,5 +1,5 @@
 <template>
-  <div id="comic-reader" class="w-full h-full relative">
+  <div id="comic-reader" class="w-full h-full flex flex-col">
     <modals-modal v-model="showInfoMenu" height="90%">
       <div class="w-full h-full overflow-hidden absolute top-0 left-0 flex items-center justify-center" @click.stop="showInfoMenu = false">
         <div class="w-full overflow-x-hidden overflow-y-auto bg-bg rounded-lg border border-border text-fg" style="max-height: 75%" @click.stop>
@@ -13,22 +13,22 @@
       </div>
     </modals-modal>
 
-    <div class="overflow-hidden m-auto comicwrapper relative">
-      <div class="h-full flex justify-center">
-        <img v-if="mainImg" :src="mainImg" class="object-contain comicimg" />
+    <div ref="stage" class="relative flex-grow min-h-0 overflow-hidden">
+      <div ref="live" class="absolute inset-0 flex justify-center" :style="{ background: paper }">
+        <img v-if="mainImg" ref="img" :src="mainImg" class="object-contain comicimg" draggable="false" />
       </div>
 
-      <div v-show="loading" class="w-full h-full absolute top-0 left-0 flex items-center justify-center z-10">
+      <div v-show="loading" class="w-full h-full absolute top-0 left-0 flex items-center justify-center z-50">
         <ui-loading-indicator />
       </div>
     </div>
 
-    <div class="fixed left-0 h-8 w-full bg-bg px-4 flex items-center text-fg-muted transition-transform" :class="showingToolbar ? 'translate-y-0' : isPlayerOpen ? 'translate-y-[120px]' : 'translate-y-32'" :style="{ bottom: isPlayerOpen ? '120px' : '0px' }">
+    <div class="flex-none h-8 w-full px-4 flex items-center" :style="{ color: palette.muted }">
       <div class="flex-grow" />
       <p class="text-xs">{{ page }} / {{ numPages }}</p>
     </div>
 
-    <modals-dialog v-model="showPageMenu" :items="pageItems" :selected="page" :width="360" item-padding-y="8px" @action="setPage" />
+    <modals-dialog v-model="showPageMenu" :items="pageItems" :selected="page" :width="360" item-padding-y="8px" @action="jumpToPage" />
   </div>
 </template>
 
@@ -36,6 +36,9 @@
 import Path from 'path'
 import { Archive } from 'libarchive.js/main.js'
 import { CompressedFile } from 'libarchive.js/src/compressed-file'
+import PageFlipper from '@/utils/pageFlip'
+import { snapshotElements, imageReady } from '@/utils/elementSnapshot'
+import { READER_PALETTES } from './EpubReader.vue'
 
 Archive.init({
   workerUrl: '/libarchive/worker-bundle.js'
@@ -65,7 +68,8 @@ export default {
       loadTimeout: null,
       loadedFirstPage: false,
       comicMetadata: null,
-      pageMenuWidth: 256
+      pageMenuWidth: 256,
+      theme: 'dark'
     }
   },
   watch: {
@@ -79,6 +83,15 @@ export default {
   computed: {
     libraryItemId() {
       return this.libraryItem?.id
+    },
+    palette() {
+      return READER_PALETTES[this.theme] || READER_PALETTES.dark
+    },
+    paper() {
+      return this.palette.bg
+    },
+    isRtl() {
+      return false
     },
     localLibraryItem() {
       if (this.isLocal) return this.libraryItem
@@ -195,13 +208,51 @@ export default {
       this.showPageMenu = !this.showPageMenu
       this.showInfoMenu = false
     },
+    async showPage(page) {
+      await this.setPage(page)
+      await this.$nextTick()
+      await imageReady(this.$refs.img)
+    },
     next() {
       if (!this.canGoNext) return
-      this.setPage(this.page + 1)
+      if (!this.flipper) return this.setPage(this.page + 1)
+      return this.flipper.turn('next', () => this.showPage(this.page + 1))
     },
     prev() {
       if (!this.canGoPrev) return
-      this.setPage(this.page - 1)
+      if (!this.flipper) return this.setPage(this.page - 1)
+      return this.flipper.turn('prev', () => this.showPage(this.page - 1))
+    },
+    jumpToPage(page) {
+      this.showPageMenu = false
+      if (!this.flipper || page === this.page) return this.setPage(page)
+      return this.flipper.turn(page > this.page ? 'next' : 'prev', () => this.showPage(page), 'fade')
+    },
+    canDrag() {
+      return !!this.flipper && !!this.numPages && !this.loading && !this.flipper.busy
+    },
+    beginDrag(direction, point) {
+      if (!this.canDrag()) return false
+      if (direction === 'next' && !this.canGoNext) return false
+      if (direction === 'prev' && !this.canGoPrev) return false
+      const target = direction === 'next' ? this.page + 1 : this.page - 1
+      const from = this.page
+      return this.flipper.beginDrag(direction, point, {
+        navigate: () => this.showPage(target),
+        revert: () => this.showPage(from)
+      })
+    },
+    updateDrag(point) {
+      this.flipper?.updateDrag(point)
+    },
+    endDrag() {
+      return this.flipper?.endDrag()
+    },
+    updateSettings(settings) {
+      this.theme = settings?.theme || 'dark'
+      const mode = settings?.pageTurn === 'scroll' ? 'slide' : settings?.pageTurn
+      this.flipper?.setMode(mode || 'curl')
+      this.flipper?.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
     },
     setPage(page) {
       if (page <= 0 || page > this.numPages) {
@@ -361,8 +412,13 @@ export default {
       this.pages = orderedImages
     }
   },
-  mounted() {},
-  beforeDestroy() {}
+  mounted() {
+    this.flipper = new PageFlipper({ host: this.$refs.stage, getLive: () => this.$refs.live, getSnapshot: () => snapshotElements(this.$refs.stage, [this.$refs.img], this.paper) })
+    this.flipper.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
+  },
+  beforeDestroy() {
+    this.flipper?.destroy()
+  }
 }
 </script>
 
@@ -371,17 +427,10 @@ export default {
   height: 100%;
   max-height: 100%;
 }
-.reader-player-open #comic-reader {
-  height: calc(100% - 120px);
-  max-height: calc(100% - 120px);
-}
 
 .comicimg {
   height: 100%;
+  max-width: 100%;
   margin: auto;
-}
-.comicwrapper {
-  width: 100vw;
-  height: 100%;
 }
 </style>

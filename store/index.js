@@ -6,6 +6,7 @@ export const state = () => ({
   deviceData: null,
   currentPlaybackSession: null,
   playerIsPlaying: false,
+  playerCurrentTime: 0,
   playerIsFullscreen: false,
   playerIsStartingPlayback: false, // When pressing play before native play response
   playerStartingPlaybackMediaId: null,
@@ -22,6 +23,7 @@ export const state = () => ({
   selectedLibraryItem: null,
   showReader: false,
   ereaderKeepProgress: false,
+  ereaderAutoListen: false,
   ereaderFileId: null,
   showSideDrawer: false,
   isNetworkListenerInit: false,
@@ -149,6 +151,9 @@ export const mutations = {
   setAttemptingConnection(state, val) {
     state.attemptingConnection = val
   },
+  setPlayerCurrentTime(state, val) {
+    state.playerCurrentTime = val
+  },
   setPlayerPlaying(state, val) {
     state.playerIsPlaying = val
   },
@@ -194,9 +199,10 @@ export const mutations = {
   setIsNetworkUnmetered(state, val) {
     state.isNetworkUnmetered = val
   },
-  showReader(state, { libraryItem, keepProgress, fileId }) {
+  showReader(state, { libraryItem, keepProgress, fileId, autoListen }) {
     state.selectedLibraryItem = libraryItem
     state.ereaderKeepProgress = keepProgress
+    state.ereaderAutoListen = !!autoListen
     state.ereaderFileId = fileId
 
     state.showReader = true

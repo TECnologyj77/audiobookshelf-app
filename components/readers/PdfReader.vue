@@ -1,24 +1,16 @@
 <template>
-  <div class="w-full h-full relative">
-    <div v-show="canGoPrev" class="absolute top-0 left-0 h-full w-1/2 hover:opacity-100 opacity-0 z-10 cursor-pointer" @click.stop.prevent="prev" @mousedown.prevent>
-      <div class="flex items-center justify-center h-full w-1/2">
-        <span class="material-symbols text-5xl text-white cursor-pointer text-opacity-30 hover:text-opacity-90">arrow_back_ios</span>
-      </div>
-    </div>
-    <div v-show="canGoNext" class="absolute top-0 right-0 h-full w-1/2 hover:opacity-100 opacity-0 z-10 cursor-pointer" @click.stop.prevent="next" @mousedown.prevent>
-      <div class="flex items-center justify-center h-full w-1/2 ml-auto">
-        <span class="material-symbols text-5xl text-white cursor-pointer text-opacity-30 hover:text-opacity-90">arrow_forward_ios</span>
-      </div>
-    </div>
-
-    <div class="h-full flex items-center justify-center">
-      <div :style="{ width: pdfWidth + 'px', height: pdfHeight + 'px' }" class="w-full h-full overflow-auto">
-        <div v-if="loadedRatio > 0 && loadedRatio < 1" style="background-color: green; color: white; text-align: center" :style="{ width: loadedRatio * 100 + '%' }">{{ Math.floor(loadedRatio * 100) }}%</div>
-        <pdf v-if="pdfDocInitParams" ref="pdf" class="m-auto z-10 border border-black border-opacity-20 shadow-md bg-white" :src="pdfDocInitParams" :page="page" :rotate="rotate" @progress="loadedRatio = $event" @error="error" @num-pages="numPagesLoaded" @link-clicked="page = $event" @loaded="loadedEvt"></pdf>
+  <div class="w-full h-full flex flex-col">
+    <div ref="stage" class="relative flex-grow min-h-0 flex items-center justify-center">
+      <!-- The page is the paper that turns -->
+      <div ref="page" class="relative overflow-hidden shadow-lg" :style="{ width: pdfWidth + 'px', height: pdfHeight + 'px', background: paper }">
+        <div ref="live" class="absolute inset-0" :style="{ background: paper }">
+          <pdf v-if="pdfDocInitParams" ref="pdf" class="w-full" :src="pdfDocInitParams" :page="page" :rotate="rotate" @progress="loadedRatio = $event" @error="error" @num-pages="numPagesLoaded" @link-clicked="linkClicked" @loaded="loadedEvt" @page-loaded="pageLoaded"></pdf>
+        </div>
+        <div v-if="loadedRatio > 0 && loadedRatio < 1" class="absolute top-0 left-0 h-1 bg-success z-50" :style="{ width: loadedRatio * 100 + '%' }" />
       </div>
     </div>
 
-    <div class="fixed left-0 h-8 w-full bg-bg px-4 flex items-center text-fg-muted" :style="{ bottom: isPlayerOpen ? '120px' : '0px' }">
+    <div class="flex-none h-8 w-full px-4 flex items-center" :style="{ color: mutedColor }">
       <div class="flex-grow" />
       <p class="text-xs">{{ page }} / {{ numPages }}</p>
     </div>
@@ -27,6 +19,9 @@
 
 <script>
 import pdf from '@teckel/vue-pdf'
+import PageFlipper from '@/utils/pageFlip'
+import { snapshotElements, waitForEvent } from '@/utils/elementSnapshot'
+import { READER_PALETTES } from './EpubReader.vue'
 
 export default {
   components: {
@@ -50,7 +45,11 @@ export default {
       windowWidth: 0,
       windowHeight: 0,
       pdfDocInitParams: null,
-      isRefreshing: false
+      isRefreshing: false,
+      stageWidth: 0,
+      stageHeight: 0,
+      pageAspect: 1 / 1.414,
+      theme: 'dark'
     }
   },
   computed: {
@@ -73,17 +72,27 @@ export default {
       }
       return null
     },
+    palette() {
+      return READER_PALETTES[this.theme] || READER_PALETTES.dark
+    },
+    paper() {
+      // PDF pages are printed on white
+      return '#ffffff'
+    },
+    mutedColor() {
+      return this.palette.muted
+    },
     pdfWidth() {
-      if (this.windowWidth > this.windowHeight) {
-        // Landscape
-        return this.windowHeight * 0.6
-      } else {
-        // Portrait
-        return this.windowWidth
-      }
+      // Fit the whole page in the available area (portrait phones, unfolded foldables and tablets)
+      const w = this.stageWidth || window.innerWidth
+      const h = this.stageHeight || window.innerHeight
+      return Math.max(100, Math.floor(Math.min(w - 8, (h - 8) * this.pageAspect)))
     },
     pdfHeight() {
-      return this.pdfWidth * 1.667
+      return Math.floor(this.pdfWidth / this.pageAspect)
+    },
+    isRtl() {
+      return false
     },
     canGoNext() {
       return this.page < this.numPages
@@ -159,15 +168,72 @@ export default {
 
       this.numPages = e
     },
-    prev() {
-      if (this.page <= 1) return
-      this.page--
+    goToPage(page) {
+      if (page < 1 || page > this.numPages || page === this.page) return Promise.resolve()
+      const rendered = this.$refs.pdf ? waitForEvent(this, 'pdf-page-rendered', 1500) : Promise.resolve()
+      this.page = page
       this.updateProgress()
+      return rendered
+    },
+    linkClicked(page) {
+      this.flipper ? this.flipper.turn(page > this.page ? 'next' : 'prev', () => this.goToPage(page), 'fade') : this.goToPage(page)
+    },
+    pageLoaded() {
+      // Wait a frame for the canvas to be painted
+      requestAnimationFrame(() => {
+        const canvas = this.$refs.pdf?.$el?.querySelector('canvas')
+        if (canvas?.width && canvas?.height) {
+          const aspect = canvas.width / canvas.height
+          if (Math.abs(aspect - this.pageAspect) > 0.01) this.pageAspect = aspect
+        }
+        this.$emit('pdf-page-rendered')
+      })
+    },
+    prev() {
+      if (!this.canGoPrev) return
+      if (!this.flipper) return this.goToPage(this.page - 1)
+      return this.flipper.turn('prev', () => this.goToPage(this.page - 1))
     },
     next() {
-      if (this.page >= this.numPages) return
-      this.page++
-      this.updateProgress()
+      if (!this.canGoNext) return
+      if (!this.flipper) return this.goToPage(this.page + 1)
+      return this.flipper.turn('next', () => this.goToPage(this.page + 1))
+    },
+    canDrag() {
+      return !!this.flipper && !!this.numPages && !this.flipper.busy
+    },
+    beginDrag(direction, point) {
+      if (!this.canDrag()) return false
+      if (direction === 'next' && !this.canGoNext) return false
+      if (direction === 'prev' && !this.canGoPrev) return false
+      const target = direction === 'next' ? this.page + 1 : this.page - 1
+      const from = this.page
+      return this.flipper.beginDrag(direction, point, {
+        navigate: () => this.goToPage(target),
+        revert: () => this.goToPage(from)
+      })
+    },
+    updateDrag(point) {
+      this.flipper?.updateDrag(point)
+    },
+    endDrag() {
+      return this.flipper?.endDrag()
+    },
+    updateSettings(settings) {
+      this.theme = settings?.theme || 'dark'
+      const mode = settings?.pageTurn === 'scroll' ? 'slide' : settings?.pageTurn
+      this.flipper?.setMode(mode || 'curl')
+      this.flipper?.setTheme({ paper: this.paper, dark: false })
+    },
+    takeSnapshot() {
+      const canvases = Array.from(this.$refs.pdf?.$el?.querySelectorAll('canvas') || [])
+      return snapshotElements(this.$refs.page, canvases, this.paper)
+    },
+    measureStage() {
+      const rect = this.$refs.stage?.getBoundingClientRect()
+      if (!rect) return
+      this.stageWidth = rect.width
+      this.stageHeight = rect.height
     },
     async handleRefreshFailure() {
       try {
@@ -224,6 +290,7 @@ export default {
     screenOrientationChange() {
       this.windowWidth = window.innerWidth
       this.windowHeight = window.innerHeight
+      this.measureStage()
     },
     init() {
       this.pdfDocInitParams = {
@@ -246,6 +313,14 @@ export default {
     }
     window.addEventListener('resize', this.screenOrientationChange)
 
+    this.measureStage()
+    if (window.ResizeObserver) {
+      this.resizeObserver = new ResizeObserver(() => this.measureStage())
+      this.resizeObserver.observe(this.$refs.stage)
+    }
+    this.flipper = new PageFlipper({ host: this.$refs.page, getLive: () => this.$refs.live, getSnapshot: () => this.takeSnapshot() })
+    this.flipper.setTheme({ paper: this.paper, dark: false })
+
     this.init()
   },
   beforeDestroy() {
@@ -256,6 +331,8 @@ export default {
       document.removeEventListener('orientationchange', this.screenOrientationChange)
     }
     window.removeEventListener('resize', this.screenOrientationChange)
+    this.resizeObserver?.disconnect()
+    this.flipper?.destroy()
   }
 }
 </script>
