@@ -1,6 +1,6 @@
 <template>
   <!-- Main container - only shows when playback session exists, applies fullscreen/platform classes -->
-  <div v-if="playbackSession" id="streamContainer" class="fixed top-0 left-0 layout-wrapper right-0 z-50 pointer-events-none" :class="{ fullscreen: showFullscreen, 'ios-player': $platform === 'ios', 'web-player': $platform === 'web' }">
+  <div v-if="playbackSession" v-show="!hiddenForReader" id="streamContainer" class="fixed top-0 left-0 layout-wrapper right-0 z-50 pointer-events-none" :class="{ fullscreen: showFullscreen, 'ios-player': $platform === 'ios', 'web-player': $platform === 'web' }">
     <!-- Fullscreen overlays: colored background and menu overlays -->
     <transition name="player-overlay">
     <div v-if="showFullscreen" class="w-full h-full z-10 absolute top-0 left-0 pointer-events-auto" :style="{ backgroundColor: coverRgb }">
@@ -205,6 +205,10 @@ export default {
     }
   },
   watch: {
+    hiddenForReader(hidden) {
+      // Track widths could not be measured while hidden behind the reader
+      if (!hidden) this.$nextTick(() => this.refreshUI())
+    },
     showFullscreen(val) {
       this.animateCoverTravel()
       if (!val) {
@@ -237,6 +241,10 @@ export default {
     }
   },
   computed: {
+    /** The ebook reader shows its own listening controls; only the fullscreen player is shown above it */
+    hiddenForReader() {
+      return this.$store.state.showReader && !this.showFullscreen
+    },
     theme() {
       return document.documentElement.dataset.theme || 'dark'
     },
@@ -644,6 +652,7 @@ export default {
       ts.innerText = this.$secondsToTimestamp(currentTime)
     },
     timeupdate() {
+      this.$store.commit('setPlayerCurrentTime', this.currentTime)
       if (!this.$refs.playedTrack) {
         console.error('Invalid no played track ref')
         return
@@ -880,6 +889,7 @@ export default {
     },
     endPlayback() {
       this.$store.commit('setPlaybackSession', null)
+      this.$store.commit('setPlayerCurrentTime', 0)
       this.showFullscreen = false
       this.isEnded = false
       this.isLoading = false
@@ -1115,6 +1125,7 @@ export default {
     window.addEventListener('resize', this.screenOrientationChange)
 
     this.$eventBus.$on('minimize-player', this.minimizePlayerEvt)
+    this.$eventBus.$on('expand-player', this.expandToFullscreen)
     document.body.addEventListener('touchstart', this.touchstart, { passive: false })
     document.body.addEventListener('touchend', this.touchend)
     document.body.addEventListener('touchmove', this.touchmove)
@@ -1137,6 +1148,7 @@ export default {
 
     this.forceCloseDropdownMenu()
     this.$eventBus.$off('minimize-player', this.minimizePlayerEvt)
+    this.$eventBus.$off('expand-player', this.expandToFullscreen)
     document.body.removeEventListener('touchstart', this.touchstart)
     document.body.removeEventListener('touchend', this.touchend)
     document.body.removeEventListener('touchmove', this.touchmove)

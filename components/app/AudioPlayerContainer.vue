@@ -140,6 +140,11 @@ export default {
         this.$refs.audioPlayer.setPlaybackSpeed(speed)
       }
     },
+    setPlaybackSpeedEvt(speed) {
+      this.playbackSpeed = speed
+      this.updatePlaybackSpeed(speed)
+      this.changePlaybackSpeed(speed)
+    },
     changePlaybackSpeed(speed) {
       console.log(`[AudioPlayerContainer] Change Playback Speed: ${speed}`)
       this.$store.dispatch('user/updateUserSettings', { playbackRate: speed })
@@ -447,6 +452,7 @@ export default {
     this.$eventBus.$on('abs-ui-ready', this.onReady)
     this.$eventBus.$on('play-item', this.playLibraryItem)
     this.$eventBus.$on('pause-item', this.pauseItem)
+    this.$eventBus.$on('set-playback-speed', this.setPlaybackSpeedEvt)
     this.$eventBus.$on('close-stream', this.closeStreamOnly)
     this.$eventBus.$on('cast-local-item', this.castLocalItem)
     this.$eventBus.$on('user-settings', this.settingsUpdated)
@@ -463,6 +469,7 @@ export default {
     this.$eventBus.$off('abs-ui-ready', this.onReady)
     this.$eventBus.$off('play-item', this.playLibraryItem)
     this.$eventBus.$off('pause-item', this.pauseItem)
+    this.$eventBus.$off('set-playback-speed', this.setPlaybackSpeedEvt)
     this.$eventBus.$off('close-stream', this.closeStreamOnly)
     this.$eventBus.$off('cast-local-item', this.castLocalItem)
     this.$eventBus.$off('user-settings', this.settingsUpdated)
