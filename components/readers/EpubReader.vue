@@ -6,10 +6,11 @@
     </div>
 
     <!-- pages -->
-    <div ref="frame" class="epub-frame flex-grow relative overflow-hidden">
+    <div ref="frame" class="epub-frame flex-grow relative overflow-hidden isolate">
       <div id="viewer" ref="viewer" class="absolute top-0 left-0" :style="{ width: frameWidth + 'px', height: frameHeight + 'px', backgroundColor: palette.bg }"></div>
       <div ref="snapshots" />
-      <div v-if="isSpread && !isScrolled" class="epub-spine pointer-events-none absolute top-0 bottom-0 z-10" :class="isDarkPalette ? 'epub-spine-dark' : ''" />
+      <div ref="backSnapshots" />
+      <div v-if="isSpread && !isScrolled" class="epub-spine pointer-events-none absolute top-0 bottom-0 z-[45]" :class="isDarkPalette ? 'epub-spine-dark' : ''" />
       <div v-if="!bookReady" class="absolute inset-0 flex items-center justify-center z-20">
         <ui-loading-indicator />
       </div>
@@ -54,8 +55,6 @@ export default {
       book: null,
       /** @type {ePub.Rendition} */
       rendition: null,
-      flipper: null,
-      snapshotter: null,
       bookReady: false,
       locationsReady: false,
       totalLocations: 0,
@@ -184,6 +183,10 @@ export default {
           'background-color': 'transparent!important'
         }
       }
+      if (!this.isScrolled) {
+        // The reader handles every swipe, native panning would cancel the drag
+        rules['html, body'] = { 'touch-action': 'pinch-zoom!important' }
+      }
       if (s.font && s.font !== 'publisher') {
         rules['html, body, p, div, span, li, a, blockquote, td, th, h1, h2, h3, h4, h5, h6, em, i, b, strong, cite, small, sup, sub'] = {
           'font-family': `${s.font}!important`
@@ -210,11 +213,10 @@ export default {
     updateSettings(settings) {
       const prev = { ...this.ereaderSettings }
       this.ereaderSettings = { ...this.ereaderSettings, ...settings }
-      if (!this.rendition) return
-
       const s = this.ereaderSettings
       this.flipper?.setMode(s.pageTurn === 'scroll' ? 'none' : s.pageTurn)
       this.flipper?.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
+      if (!this.rendition) return
 
       if ((prev.pageTurn === 'scroll') !== (s.pageTurn === 'scroll')) {
         this.rebuildRendition()
@@ -224,7 +226,7 @@ export default {
       this.applyTheme()
       this.rendition.themes.fontSize(`${s.fontScale || 100}%`)
       this.applyLayoutSettings()
-      this.snapshotter?.invalidate()
+      this.invalidateSnapshots()
       this.schedulePrepare(400)
     },
     goToChapter(href) {
@@ -581,9 +583,20 @@ export default {
     schedulePrepare(delay) {
       clearTimeout(this.prepareTimeout)
       this.prepareTimeout = setTimeout(() => {
-        if (this.isScrolled || !this.snapshotter || this.flipper?.busy) return
-        this.snapshotter.prepare()
+        if (this.isScrolled || !this.snapshotters) return
+        // Never build copies while a page is moving
+        if (this.flipper?.busy) return this.schedulePrepare(200)
+        const [front, back] = this.snapshotters
+        front.prepare()
+        clearTimeout(this.prepareBackTimeout)
+        this.prepareBackTimeout = setTimeout(() => {
+          if (this.flipper?.busy) return this.schedulePrepare(200)
+          if (this.ereaderSettings.pageTurn === 'curl') back.prepare()
+        }, 60)
       }, delay)
+    },
+    invalidateSnapshots() {
+      this.snapshotters?.forEach((snap) => snap.invalidate())
     },
     updateSpread() {
       const divisor = this.rendition?.manager?.layout?.divisor
@@ -673,7 +686,7 @@ export default {
 
       this.rendition.on('rendered', (section) => {
         this.applyTheme()
-        if (section) this.snapshotter?.invalidateSection(section.index)
+        if (section) this.snapshotters?.forEach((snap) => snap.invalidateSection(section.index))
         this.schedulePrepare(250)
       })
       this.rendition.on('relocated', this.relocated)
@@ -708,7 +721,7 @@ export default {
     rebuildRendition() {
       const cfi = this.currentLocationCfi || this.safeCurrentLocation()?.start?.cfi
       this.flipper?.cancelAll()
-      this.snapshotter?.invalidate()
+      this.invalidateSnapshots()
       this.rendition?.destroy()
       this.rendition = null
       if (this.$refs.viewer) this.$refs.viewer.innerHTML = ''
@@ -777,6 +790,8 @@ export default {
     onFrameResize() {
       clearTimeout(this.resizeTimeout)
       this.resizeTimeout = setTimeout(() => {
+        // The status bar hides when a drag starts: do not re-layout under the finger
+        if (this.flipper?.busy) return this.onFrameResize()
         if (this.measureFrame()) this.refreshUI(true)
       }, 60)
     },
@@ -786,7 +801,7 @@ export default {
       if (this.rendition.manager?.settings) {
         this.rendition.manager.settings.gap = this.computeGap(this.frameWidth)
       }
-      this.snapshotter?.invalidate()
+      this.invalidateSnapshots()
       this.$nextTick(() => {
         if (!this.rendition) return
         this.rendition.resize(this.frameWidth, this.frameHeight)
@@ -798,8 +813,9 @@ export default {
   mounted() {
     this.measureFrame()
     const frame = this.$refs.frame
-    this.snapshotter = new EpubSnapshotter({ host: frame, container: this.$refs.snapshots, getRendition: () => this.rendition })
-    this.flipper = new PageFlipper({ host: frame, getLive: () => this.$refs.viewer, getSnapshot: () => this.snapshotter?.take() })
+    // Not in data(): these hold DOM nodes and run every frame, Vue should not observe them
+    this.snapshotters = [this.$refs.snapshots, this.$refs.backSnapshots].map((container) => new EpubSnapshotter({ host: frame, container, getRendition: () => this.rendition }))
+    this.flipper = new PageFlipper({ host: frame, getLive: () => this.$refs.viewer, getSnapshot: () => this.snapshotters[0].take(), getBack: () => this.snapshotters[1].take() })
     this.flipper.setMode(this.ereaderSettings.pageTurn)
     this.flipper.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
 
@@ -815,6 +831,7 @@ export default {
   beforeDestroy() {
     clearTimeout(this.resizeTimeout)
     clearTimeout(this.prepareTimeout)
+    clearTimeout(this.prepareBackTimeout)
     if (this.saveProgressTimeout) {
       // Flush pending progress
       clearTimeout(this.saveProgressTimeout)
@@ -828,7 +845,7 @@ export default {
     this.resizeObserver?.disconnect()
     window.removeEventListener('resize', this.onFrameResize)
     this.flipper?.destroy()
-    this.snapshotter?.destroy()
+    this.snapshotters?.forEach((snap) => snap.destroy())
     this.book?.destroy()
     this.book = null
   }

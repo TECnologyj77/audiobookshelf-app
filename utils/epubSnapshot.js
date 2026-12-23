@@ -49,7 +49,8 @@ export default class EpubSnapshotter {
     this.getRendition = getRendition
     this.cache = new Map() // sectionIndex -> { iframe, ready, width, height, version }
     this.version = 0
-    this.building = new Map()
+    this.inUse = new Set() // iframes on screen in a running page turn
+    this.stale = new Set() // sections to drop once that turn is over
     this.hide()
   }
 
@@ -74,6 +75,8 @@ export default class EpubSnapshotter {
   /** Throw away every copy (theme, font or layout changed) */
   invalidate() {
     this.version++
+    this.inUse.clear()
+    this.stale.clear()
     for (const entry of this.cache.values()) entry.iframe.remove()
     this.cache.clear()
   }
@@ -81,6 +84,11 @@ export default class EpubSnapshotter {
   invalidateSection(index) {
     const entry = this.cache.get(index)
     if (entry) {
+      if (this.inUse.has(entry.iframe)) {
+        // Removing it now would blank the page that is being turned
+        this.stale.add(index)
+        return
+      }
       entry.iframe.remove()
       this.cache.delete(index)
     }
@@ -108,7 +116,7 @@ export default class EpubSnapshotter {
     const liveIndexes = new Set(views.map((v) => v.section.index))
     // Evict sections that are no longer rendered
     for (const [index, entry] of this.cache.entries()) {
-      if (!liveIndexes.has(index)) {
+      if (!liveIndexes.has(index) && !this.inUse.has(entry.iframe)) {
         entry.iframe.remove()
         this.cache.delete(index)
       }
@@ -121,6 +129,7 @@ export default class EpubSnapshotter {
       const w = view.iframe.offsetWidth
       const h = view.iframe.offsetHeight
       if (entry && entry.version === this.version && entry.width === w && entry.height === h) continue
+      if (entry && this.inUse.has(entry.iframe)) continue
       this.build(view)
     }
   }
@@ -181,7 +190,7 @@ export default class EpubSnapshotter {
       const w = view.iframe.offsetWidth
       const h = view.iframe.offsetHeight
       if (!entry || !entry.ready || entry.version !== this.version || entry.width !== w || entry.height !== h) {
-        // Stale or not built yet. Rebuild for next time.
+        // Stale or not built yet
         this.prepare()
         return null
       }
@@ -194,13 +203,20 @@ export default class EpubSnapshotter {
       entry.iframe.style.top = top + 'px'
       entry.iframe.style.visibility = 'visible'
       shown.add(entry.iframe)
+      this.inUse.add(entry.iframe)
     })
     this.container.style.visibility = 'visible'
     return {
       el: this.container,
       release: () => {
-        shown.forEach((iframe) => (iframe.style.visibility = 'hidden'))
+        shown.forEach((iframe) => {
+          iframe.style.visibility = 'hidden'
+          this.inUse.delete(iframe)
+        })
         this.hide()
+        const stale = [...this.stale]
+        this.stale.clear()
+        stale.forEach((index) => this.invalidateSection(index))
       }
     }
   }

@@ -10,10 +10,14 @@
  *  2. Move the live view to the new page while it is hidden behind the snapshot
  *  3. Animate the snapshot away (curl / slide / fade) revealing the live view
  *
- * The curl is a 2D paper "peel": the page corner is pulled to a point P, the fold line is
- * the perpendicular bisector of corner -> P, and the folded flap is the page reflected across
- * the fold line. This is cheap (clip-path + one matrix) and follows the finger exactly.
- * In two-page (spread) layouts the leaf turns around the spine like a real book.
+ * The curl folds the page along a line. The folded part (the flap) is the page reflected across
+ * that line, and it is never blank or see-through: it carries a second copy of real content.
+ *  - Single page: the back of the sheet shows the page's own print through the paper (mirrored)
+ *  - Two pages (spread): the back of the sheet is the page that comes next in the book, so it
+ *    travels with the leaf around the spine and lands exactly where the live view shows it
+ *
+ * The fold only depends on how far the page is turned and where it was grabbed. Vertical finger
+ * movement is ignored on purpose: it would swing the far end of the fold line up and down.
  */
 
 const DURATIONS = {
@@ -21,6 +25,13 @@ const DURATIONS = {
   slide: 300,
   fade: 240
 }
+
+// Finger noise (px) that does not move the page
+const DRAG_SLACK = 2
+// Time constant (ms) of the smoothing between finger and page
+const DRAG_SMOOTHING = 40
+// How far the grabbed corner lifts at the middle of a turn, relative to the page height
+const CORNER_LIFT = 0.1
 
 function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v))
@@ -64,24 +75,10 @@ function rectPoints(r) {
   ]
 }
 
-function polygonsToPath(polys, evenOdd = false) {
-  let d = ''
-  for (const poly of polys) {
-    if (!poly || poly.length < 3) continue
-    d += 'M' + poly.map((p) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' L') + ' Z '
-  }
-  // An empty path hides everything
-  if (!d) return 'path("M0 0 Z")'
-  return evenOdd ? `path(evenodd, '${d.trim()}')` : `path('${d.trim()}')`
-}
-
-function clipToRect(poly, w, h) {
-  let out = poly
-  out = clipPolygon(out, { x: 0, y: 0 }, { x: 1, y: 0 }, 1)
-  out = clipPolygon(out, { x: w, y: 0 }, { x: 1, y: 0 }, -1)
-  out = clipPolygon(out, { x: 0, y: 0 }, { x: 0, y: 1 }, 1)
-  out = clipPolygon(out, { x: 0, y: h }, { x: 0, y: 1 }, -1)
-  return out
+function toClip(poly) {
+  // An empty polygon hides everything
+  if (!poly || poly.length < 3) return 'polygon(0 0, 0 0, 0 0)'
+  return `polygon(${poly.map((p) => `${p.x.toFixed(2)}px ${p.y.toFixed(2)}px`).join(', ')})`
 }
 
 function reflectPoint(p, M, n) {
@@ -89,20 +86,21 @@ function reflectPoint(p, M, n) {
   return { x: p.x - d * n.x, y: p.y - d * n.y }
 }
 
-/** Position (0..1) of point X along a CSS linear-gradient drawn in direction dir over a w x h box */
-function gradientStop(X, dir, w, h) {
-  const len = Math.abs(w * dir.x) + Math.abs(h * dir.y)
-  if (!len) return 0.5
-  return ((X.x - w / 2) * dir.x + (X.y - h / 2) * dir.y) / len + 0.5
+function smoothstep(a, b, v) {
+  const t = clamp((v - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
 }
 
-/** CSS gradient angle for a direction vector (CSS: 0deg points up, 90deg points right) */
-function gradientAngle(dir) {
-  return (Math.atan2(dir.x, -dir.y) * 180) / Math.PI
+/** rgb() of a hex color mixed with white or black */
+function tint(hex, target, amount) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(hex || '')
+  const rgb = m ? [1, 2, 3].map((i) => parseInt(m[i], 16)) : [255, 255, 255]
+  return rgb.map((c) => Math.round(c + (target - c) * amount))
 }
 
-function pct(v) {
-  return (v * 100).toFixed(3) + '%'
+/** Moves a gradient strip so its left edge starts at point O and it extends in direction dir */
+function placeStrip(el, O, dir, along, scale = 1) {
+  el.style.transform = `matrix(${dir.x * scale},${dir.y * scale},${-dir.y},${dir.x},${O.x + dir.y * along},${O.y - dir.x * along})`
 }
 
 export default class PageFlipper {
@@ -111,11 +109,14 @@ export default class PageFlipper {
    * @param {HTMLElement} opts.host - positioned element (relative/absolute) that contains the live element
    * @param {() => HTMLElement} opts.getLive - returns the live content element
    * @param {() => ({el: HTMLElement, release?: Function}|null)} opts.getSnapshot - static copy of the current page
+   * @param {() => ({el: HTMLElement, release?: Function}|null)} [opts.getBack] - second static copy of whatever the live
+   *   element shows when it is called. Printed on the back of the turning page.
    */
-  constructor({ host, getLive, getSnapshot }) {
+  constructor({ host, getLive, getSnapshot, getBack }) {
     this.host = host
     this.getLive = getLive
     this.getSnapshot = getSnapshot
+    this.getBack = getBack
     this.mode = 'curl'
     this.spread = false
     this.rtl = false
@@ -170,8 +171,9 @@ export default class PageFlipper {
         return
       }
       try {
-        await Promise.race([navigate(), new Promise((r) => setTimeout(r, 1500))])
         this._render(session, 0)
+        await Promise.race([navigate(), new Promise((r) => setTimeout(r, 1500))])
+        await this._settled(session)
         await this._animate(session, 0, 1, DURATIONS[mode], mode === 'curl' ? easeInOutCubic : easeOutCubic)
       } finally {
         this._teardown(session)
@@ -192,15 +194,18 @@ export default class PageFlipper {
     if (!session) return false
     session.dragging = true
     session.revert = revert
-    session.start = { x: point.x, y: point.y }
+    session.startX = point.x
+    session.fingerX = point.x
     session.lastPoints = [{ x: point.x, t: performance.now() }]
+    session.dragTarget = 0
     session.dragProgress = 0
+    // The corner nearest to the finger leads. Fixed for the whole drag so the fold never swings.
+    session.grab = clamp(((point.y - session.rect.top) / session.h) * 2 - 1, -1, 1)
+    this._render(session, 0)
     session.navigatePromise = Promise.resolve()
       .then(navigate)
       .catch((error) => console.error('[PageFlipper] navigate failed', error))
-    // Curl grabs the bottom or top corner depending on where the finger is
-    session.cornerTop = mode === 'curl' && point.y - session.rect.top < session.h * 0.33
-    this._render(session, 0)
+      .then(() => this._settled(session))
     return true
   }
 
@@ -211,13 +216,41 @@ export default class PageFlipper {
     s.lastPoints.push({ x: point.x, t: now })
     if (s.lastPoints.length > 6) s.lastPoints.shift()
 
-    const dx = point.x - s.start.x
+    // Backlash filter: the page only moves once the finger really moved
+    if (point.x > s.fingerX + DRAG_SLACK) s.fingerX = point.x - DRAG_SLACK
+    else if (point.x < s.fingerX - DRAG_SLACK) s.fingerX = point.x + DRAG_SLACK
+    else return
+
     const forwardSign = (s.direction === 'next') !== this.rtl ? -1 : 1
-    // Distance needed for a full turn. Finger travelling ~85% of the page width completes it.
-    const full = (s.spread ? s.w / 2 : s.w) * 0.85
-    s.dragProgress = clamp((dx * forwardSign) / full, 0, 1)
-    s.dragY = point.y - s.start.y
-    this._render(s, s.dragProgress)
+    // Finger distance for a full turn
+    const full = s.spread ? s.w * 0.8 : s.w * 0.9
+    s.dragTarget = clamp(((s.fingerX - s.startX) * forwardSign) / full, 0, 1)
+    this._follow(s)
+  }
+
+  /** Ease the page towards the finger, one render per frame. Stops completely once it has arrived. */
+  _follow(s) {
+    if (s.following || !s.ready || !s.dragging) return
+    s.following = true
+    let last = performance.now()
+    const step = (now) => {
+      if (s.tornDown || !s.dragging) {
+        s.following = false
+        return
+      }
+      const dt = clamp(now - last, 1, 50)
+      last = now
+      const diff = s.dragTarget - s.dragProgress
+      if (Math.abs(diff) < 0.0008) {
+        s.dragProgress = s.dragTarget
+        s.following = false
+      } else {
+        s.dragProgress += diff * (1 - Math.exp(-dt / DRAG_SMOOTHING))
+      }
+      this._render(s, s.dragProgress)
+      if (s.following) requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
   }
 
   async endDrag() {
@@ -229,16 +262,17 @@ export default class PageFlipper {
     if (pts.length >= 2) {
       const a = pts[0]
       const b = pts[pts.length - 1]
-      velocity = (b.x - a.x) / Math.max(1, b.t - a.t) // px per ms
+      // A finger that rested before lifting is not a flick
+      if (performance.now() - b.t < 80) velocity = (b.x - a.x) / Math.max(1, b.t - a.t) // px per ms
     }
     const forwardSign = (s.direction === 'next') !== this.rtl ? -1 : 1
     const flick = velocity * forwardSign
-    const commit = flick > 0.3 || (s.dragProgress > 0.3 && flick > -0.2)
-    const from = s.dragProgress
+    const commit = flick > 0.3 || (s.dragTarget > 0.3 && flick > -0.2)
     const mode = s.mode
     const base = DURATIONS[mode] || 300
     try {
       await s.navigatePromise
+      const from = s.dragProgress
       if (commit) {
         await this._animate(s, from, 1, Math.max(120, base * (1 - from)), easeOutCubic)
       } else {
@@ -285,11 +319,14 @@ export default class PageFlipper {
       host,
       live,
       snapshot,
+      grab: 0.8,
+      ready: false,
       rect,
       w: rect.width,
       h: rect.height,
       spread: this.spread,
       layers: [],
+      adopted: [],
       skip: false
     }
 
@@ -317,15 +354,32 @@ export default class PageFlipper {
       zIndex: live.style.zIndex,
       boxShadow: live.style.boxShadow
     }
-    if (!live.style.position || live.style.position === 'static') live.style.position = 'relative'
+    if (getComputedStyle(live).position === 'static') live.style.position = 'relative'
 
-    // Snapshots that already live inside the host (epub iframe copies) must not be re-parented:
-    // moving an iframe in the DOM reloads it. Use them in place as the snapshot layer.
-    let snapWrap
-    if (snapshot.el.parentNode === host) {
-      snapWrap = snapshot.el
-      session.snapStyleBackup = snapWrap.style.cssText
-      Object.assign(snapWrap.style, {
+    session.snapWrap = this._adopt(session, snapshot, session.frontIsLive ? 1 : 30, layer)
+    session.snapWrap.style.background = this.paper
+    live.style.zIndex = session.frontIsLive ? '20' : '2'
+
+    if (mode === 'curl') {
+      this._setupCurl(session, layer)
+    } else if (mode === 'slide') {
+      session.edgeShade = layer(35)
+    }
+
+    this.active = session
+    return session
+  }
+
+  /**
+   * Turn a static copy into a layer. Copies that already live inside the host (epub iframes) must not
+   * be re-parented: moving an iframe in the DOM reloads it. They are used in place and restored later.
+   */
+  _adopt(session, copy, z, layer) {
+    let el
+    if (copy.el.parentNode === session.host) {
+      el = copy.el
+      session.adopted.push({ el, cssText: el.style.cssText })
+      Object.assign(el.style, {
         position: 'absolute',
         left: '0px',
         top: '0px',
@@ -333,29 +387,87 @@ export default class PageFlipper {
         height: session.h + 'px',
         overflow: 'hidden',
         pointerEvents: 'none',
-        zIndex: String(session.frontIsLive ? 1 : 30),
+        zIndex: String(z),
         willChange: 'transform, clip-path'
       })
     } else {
-      snapWrap = layer(session.frontIsLive ? 1 : 30)
-      snapWrap.style.overflow = 'hidden'
-      snapWrap.appendChild(snapshot.el)
+      el = layer(z)
+      el.style.overflow = 'hidden'
+      el.appendChild(copy.el)
     }
-    snapWrap.style.background = this.paper
-    session.snapWrap = snapWrap
-    live.style.zIndex = session.frontIsLive ? '20' : '2'
+    return el
+  }
 
-    if (mode === 'curl') {
-      session.underShade = layer(session.frontIsLive ? 5 : 25)
-      session.frontShade = layer(session.frontIsLive ? 21 : 31)
-      session.flap = layer(40, 'transform-origin:0 0;')
-      session.flap.style.background = this.paper
-    } else if (mode === 'slide') {
-      session.edgeShade = layer(35)
+  _setupCurl(s, layer) {
+    const pw = s.spread ? s.w / 2 : s.w
+    // Longer than any fold line can be
+    const len = Math.ceil(Math.hypot(s.w, s.h) * 2)
+    s.stripLen = len
+    const strip = (parent, width, rgb, stops, z = 'auto') => {
+      const el = document.createElement('div')
+      const gradient = stops.map(([alpha, at]) => `rgba(${rgb},${alpha}) ${at}%`).join(', ')
+      el.style.cssText = `position:absolute;left:0;top:0;width:${Math.ceil(width)}px;height:${len}px;transform-origin:0 0;pointer-events:none;will-change:transform,opacity;z-index:${z};background:linear-gradient(to right, ${gradient});`
+      parent.appendChild(el)
+      s.layers.push(el)
+      return el
     }
+    const dark = this.isDarkPaper
+    const k = dark ? 1.7 : 1
 
-    this.active = session
-    return session
+    // Shadow in the gap between the lifted page and the page below
+    s.underShade = strip(s.host, pw * 0.22, '0,0,0', [[0.3 * k, 0], [0.12 * k, 30], [0, 100]], 25) // prettier-ignore
+    // Shadow the lifted page casts on the flat part of the page
+    s.castSide = strip(s.host, 26, '0,0,0', [[0.24 * k, 0], [0.08 * k, 40], [0, 100]], 35) // prettier-ignore
+    s.castEnd = strip(s.host, 26, '0,0,0', [[0.24 * k, 0], [0.08 * k, 40], [0, 100]], 35) // prettier-ignore
+
+    // The back of the sheet: content copy (if there is one) below, paper and light on top
+    s.blankBack = layer(39)
+    s.blankBack.style.background = this.paper
+    s.sheet = layer(41, 'overflow:hidden;')
+    const paperBack = tint(this.paper, dark ? 255 : 0, dark ? 0.09 : 0.035)
+    s.wash = document.createElement('div')
+    s.wash.style.cssText = `position:absolute;inset:0;background:rgba(${paperBack},${s.spread ? 0 : 0.7});`
+    s.sheet.appendChild(s.wash)
+    // Crease shadow at the fold, then the light catching the bend
+    const light = dark ? '255,255,255' : '0,0,0'
+    s.crease = strip(s.sheet, pw * 0.1, '0,0,0', [[0.34 * k, 0], [0.1 * k, 35], [0, 100]]) // prettier-ignore
+    s.bend = strip(s.sheet, pw * 0.7, light, [[0, 0], [0, 15], [dark ? 0.05 : 0, 30], [0, 55], [dark ? 0 : 0.07, 100]]) // prettier-ignore
+    // Paper edge, keeps the sheet visible on dark themes where shadows are not
+    s.sheetEdge = document.createElement('div')
+    s.sheetEdge.style.cssText = `position:absolute;top:0;width:${pw}px;height:${s.h}px;left:0;box-sizing:border-box;border:1px solid ${dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.14)'};`
+    s.sheet.appendChild(s.sheetEdge)
+
+    // Single page forward: the sheet is the page on screen right now. In every other case the sheet
+    // shows content of the new page, which can only be copied after the live view moved.
+    s.backAfterNavigate = s.spread || !s.isNext
+    s.adoptLayer = layer
+    if (!s.backAfterNavigate) this._attachBack(s)
+  }
+
+  _attachBack(s) {
+    if (s.back || s.mode !== 'curl' || s.tornDown || !this.getBack) return
+    s.backTriedAt = performance.now()
+    const back = this.getBack()
+    if (!back || !back.el) return
+    s.backCopy = back
+    s.back = this._adopt(s, back, 40, s.adoptLayer)
+    s.back.style.background = this.paper
+    s.back.style.clipPath = toClip(null) // until the next render places it
+  }
+
+  /** The live view shows the new page: finish the setup and let it paint before anything is revealed */
+  async _settled(s) {
+    if (s.tornDown) return
+    if (s.backAfterNavigate) this._attachBack(s)
+    await new Promise((resolve) => {
+      const fallback = setTimeout(resolve, 100)
+      requestAnimationFrame(() => {
+        clearTimeout(fallback)
+        resolve()
+      })
+    })
+    s.ready = true
+    if (s.dragging) this._follow(s)
   }
 
   _teardown(session) {
@@ -370,13 +482,13 @@ export default class PageFlipper {
       live.style.boxShadow = session.liveStyleBackup.boxShadow
     }
     session.layers.forEach((el) => el.remove())
-    if (session.snapStyleBackup !== undefined && session.snapWrap) {
-      session.snapWrap.style.cssText = session.snapStyleBackup
-    }
-    try {
-      session.snapshot?.release?.()
-    } catch (error) {
-      console.error('[PageFlipper] release snapshot failed', error)
+    session.adopted.forEach(({ el, cssText }) => (el.style.cssText = cssText))
+    for (const copy of [session.snapshot, session.backCopy]) {
+      try {
+        copy?.release?.()
+      } catch (error) {
+        console.error('[PageFlipper] release snapshot failed', error)
+      }
     }
     if (this.active === session) this.active = null
   }
@@ -387,9 +499,10 @@ export default class PageFlipper {
         this._render(session, to)
         return resolve()
       }
-      const start = performance.now()
+      let start = null
       const step = (now) => {
         if (session.tornDown) return resolve()
+        if (start === null) start = now
         const t = session.skip ? 1 : clamp((now - start) / duration, 0, 1)
         const p = from + (to - from) * easing(t)
         this._render(session, p)
@@ -434,117 +547,106 @@ export default class PageFlipper {
   _renderCurl(s, p) {
     const W = s.w
     const H = s.h
-    const half = W / 2
 
-    // Page geometry: which rectangle is the moving leaf and which corner is pulled
-    let leaf, cornerRight, staticRect, fold
-    if (s.spread) {
-      if (s.isNext) {
-        leaf = { x0: half, y0: 0, x1: W, y1: H }
-        staticRect = { x0: 0, y0: 0, x1: half, y1: H }
-        cornerRight = true
-      } else {
-        leaf = { x0: 0, y0: 0, x1: half, y1: H }
-        staticRect = { x0: half, y0: 0, x1: W, y1: H }
-        cornerRight = false
-      }
-      fold = p
-    } else {
-      leaf = { x0: 0, y0: 0, x1: W, y1: H }
-      staticRect = null
-      cornerRight = true
-      // Backward single page: the previous page unfolds back in (reverse of a forward turn)
-      fold = s.isNext ? p : 1 - p
-    }
-
+    // Page geometry: the moving leaf hangs on the spine, its outer edge is at cornerX
+    const cornerRight = s.spread ? s.isNext : true
+    const leaf = s.spread ? (s.isNext ? { x0: W / 2, y0: 0, x1: W, y1: H } : { x0: 0, y0: 0, x1: W / 2, y1: H }) : { x0: 0, y0: 0, x1: W, y1: H }
+    // Backward single page: the previous page unfolds back in (reverse of a forward turn)
+    const fold = s.spread || s.isNext ? p : 1 - p
     const pw = leaf.x1 - leaf.x0
-    const top = !!s.cornerTop
-    const cy = top ? 0 : H
-    const C = { x: cornerRight ? leaf.x1 : leaf.x0, y: cy }
-    // Corner lifts towards the middle of the page while turning, plus follows vertical finger motion
-    const lift = H * 0.14 * Math.sin(Math.PI * clamp(fold, 0, 1))
-    const dragY = clamp(s.dragY || 0, -H * 0.25, H * 0.25) * 0.5 * (1 - fold)
-    let Px = cornerRight ? C.x - 2 * pw * fold : C.x + 2 * pw * fold
-    let Py = (top ? cy + lift : cy - lift) + dragY
+    const front = s.frontIsLive ? s.live : s.snapWrap
+    const backLayers = [s.back, s.blankBack, s.sheet, s.underShade, s.castSide, s.castEnd]
 
-    const dx = C.x - Px
-    const dy = C.y - Py
-    const dist = Math.hypot(dx, dy)
-
-    if (fold <= 0.0005 || dist < 0.5) {
+    if (fold <= 0.0005) {
       // Flat page, nothing folded
-      this._applyFront(s, null)
-      s.flap.style.opacity = '0'
-      s.underShade.style.opacity = '0'
-      s.frontShade.style.opacity = '0'
+      front.style.clipPath = ''
+      backLayers.forEach((el) => el && (el.style.visibility = 'hidden'))
+      // Iframes inside the copy are visible on their own, clip them too
+      if (s.back) s.back.style.clipPath = toClip(null)
       return
     }
+    // The copy for the back may still have been loading when the turn started
+    if (!s.back && s.ready && performance.now() - (s.backTriedAt || 0) > 100) this._attachBack(s)
 
-    const n = { x: dx / dist, y: dy / dist } // points towards the corner (folded side)
-    const M = { x: (C.x + Px) / 2, y: (C.y + Py) / 2 }
+    // Pull corner C to P. The fold line is the perpendicular bisector of C-P.
+    // The lift is small enough for the fold line to never cross the spine, so the page stays attached.
+    const top = s.grab < 0
+    const lift = Math.min(H * CORNER_LIFT, pw * 0.6) * Math.min(1, Math.abs(s.grab) * 1.4) * Math.sin(Math.PI * fold)
+    const C = { x: cornerRight ? leaf.x1 : leaf.x0, y: top ? 0 : H }
+    const P = { x: C.x + (cornerRight ? -2 : 2) * pw * fold, y: top ? lift : H - lift }
+    const dist = Math.hypot(C.x - P.x, C.y - P.y)
+    const n = { x: (C.x - P.x) / dist, y: (C.y - P.y) / dist } // points towards the corner (folded side)
+    const M = { x: (C.x + P.x) / 2, y: (C.y + P.y) / 2 }
 
     const leafPts = rectPoints(leaf)
-    const frontPoly = clipPolygon(leafPts, M, n, -1) // stays on the page
-    const foldedPoly = clipPolygon(leafPts, M, n, 1) // lifted part of the page
+    const seam = { x: M.x - n.x * 0.6, y: M.y - n.y * 0.6 } // overlap hides the antialiased seam
+    const folded = clipPolygon(leafPts, seam, n, 1)
 
-    if (staticRect) {
-      // Spread: front = static half + unfolded part of the leaf, minus the area under the flap.
-      // Under the flap the live (new) spread shows, so when the flap turns translucent while it
-      // lands, the new left/right page appears exactly where the back of the leaf comes to rest.
-      const flapArea = clipToRect(
-        foldedPoly.map((pt) => reflectPoint(pt, M, n)),
-        W,
-        H
-      )
-      this._applyFront(s, [rectPoints(staticRect), frontPoly, flapArea], true)
-    } else {
-      this._applyFront(s, [frontPoly])
+    // What is left of the page that is being turned
+    const flatPts = s.spread ? rectPoints({ x0: 0, y0: 0, x1: W, y1: H }) : leafPts
+    front.style.clipPath = toClip(clipPolygon(flatPts, M, n, -1))
+
+    // R: reflection across the fold line. In a spread the content of the back is printed the right
+    // way round, which is a mirror around the spine first: at fold = 1 the two cancel out exactly.
+    const md = M.x * n.x + M.y * n.y
+    const r = { a: 1 - 2 * n.x * n.x, b: -2 * n.x * n.y, d: 1 - 2 * n.y * n.y, e: 2 * md * n.x, f: 2 * md * n.y }
+    const mirror = s.spread
+    const matrix = mirror ? `matrix(${-r.a},${-r.b},${r.b},${r.d},${r.a * W + r.e},${r.b * W + r.f})` : `matrix(${r.a},${r.b},${r.b},${r.d},${r.e},${r.f})`
+    const toLocal = (pt) => (mirror ? { x: W - pt.x, y: pt.y } : pt)
+    const clip = toClip(folded.map(toLocal))
+
+    const landing = s.spread ? smoothstep(0.7, 1, fold) : 0
+    const content = s.back || s.blankBack
+    s.blankBack.style.visibility = s.back ? 'hidden' : 'visible'
+    for (const el of [content, s.sheet]) {
+      el.style.visibility = 'visible'
+      el.style.transformOrigin = '0 0'
+      el.style.transform = matrix
+      el.style.clipPath = clip
     }
 
-    // Spread: the back of the leaf becomes the new page as it lands
-    const endFade = s.spread ? clamp((fold - 0.5) / 0.5, 0, 1) : 0
+    // Light on the sheet, in the sheet's own coordinates
+    const Ml = toLocal(M)
+    const nl = mirror ? { x: -n.x, y: n.y } : n
+    const half = s.stripLen / 2
+    placeStrip(s.crease, { x: Ml.x - nl.x * 2, y: Ml.y - nl.y * 2 }, nl, half) // covers the seam overlap too
+    placeStrip(s.bend, Ml, nl, half)
+    s.sheetEdge.style.transform = `translateX(${mirror ? W - leaf.x1 : leaf.x0}px)`
+    s.sheet.style.opacity = String(1 - landing)
 
-    // Flap: the back of the page, reflected across the fold line
-    const md = M.x * n.x + M.y * n.y
-    const a = 1 - 2 * n.x * n.x
-    const b = -2 * n.x * n.y
-    const d = 1 - 2 * n.y * n.y
-    const e = 2 * md * n.x
-    const f = 2 * md * n.y
-    const flap = s.flap
-    flap.style.transform = `matrix(${a},${b},${b},${d},${e},${f})`
-    flap.style.clipPath = polygonsToPath([foldedPoly])
-    flap.style.opacity = String(1 - Math.pow(endFade, 1.4) * 0.98)
+    // Shadow on the page below
+    placeStrip(s.underShade, M, n, half)
+    s.underShade.style.visibility = 'visible'
+    s.underShade.style.opacity = String(smoothstep(0, 0.12, fold) * (1 - landing))
 
-    // Paper back shading: crease shadow at the fold, a soft highlight, then a gentle falloff
-    const sFold = gradientStop(M, n, W, H)
-    const angle = gradientAngle(n)
-    const crease = this.isDarkPaper ? 0.55 : 0.28
-    const highlight = this.isDarkPaper ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.35)'
-    flap.style.backgroundImage = `linear-gradient(${angle}deg, rgba(0,0,0,${crease}) ${pct(sFold)}, rgba(0,0,0,0.06) ${pct(sFold + 0.03)}, ${highlight} ${pct(sFold + 0.12)}, rgba(0,0,0,0.12) ${pct(sFold + 0.45)})`
-
-    // Shadow the flap casts on the revealed page
-    const under = s.underShade
-    const shadowStrength = (this.isDarkPaper ? 0.65 : 0.35) * Math.min(1, fold * 4)
-    under.style.opacity = '1'
-    under.style.clipPath = polygonsToPath([foldedPoly])
-    under.style.backgroundImage = `linear-gradient(${angle}deg, rgba(0,0,0,${shadowStrength}) ${pct(sFold)}, rgba(0,0,0,0) ${pct(sFold + 0.1 + 0.1 * fold)})`
-
-    // The page bends up near the fold: darken the front side close to the crease
-    const front = s.frontShade
-    front.style.opacity = String(1 - endFade)
-    front.style.clipPath = polygonsToPath([frontPoly])
-    const inv = { x: -n.x, y: -n.y }
-    const sFoldInv = gradientStop(M, inv, W, H)
-    front.style.backgroundImage = `linear-gradient(${gradientAngle(inv)}deg, rgba(0,0,0,${this.isDarkPaper ? 0.35 : 0.16}) ${pct(sFoldInv)}, rgba(0,0,0,0) ${pct(sFoldInv + 0.08)})`
+    // Shadow around the free edges of the sheet
+    const dir = (x, y) => ({ x: r.a * x + r.b * y, y: r.b * x + r.d * y })
+    const out = dir(cornerRight ? 1 : -1, 0)
+    const end = dir(0, top ? -1 : 1)
+    const castOpacity = String(smoothstep(0, 0.1, fold) * (1 - landing))
+    placeStrip(s.castSide, P, out, half)
+    placeStrip(s.castEnd, P, end, half)
+    // Only along the sheet, not past its corner
+    const Q = reflectPoint({ x: C.x, y: top ? H : 0 }, M, n)
+    const E = { x: P.x - out.x * 2 * pw, y: P.y - out.y * 2 * pw }
+    s.castSide.style.clipPath = this._stripClip(s, P, out, P, Q)
+    s.castEnd.style.clipPath = this._stripClip(s, P, end, P, E)
+    for (const el of [s.castSide, s.castEnd]) {
+      el.style.visibility = 'visible'
+      el.style.opacity = castOpacity
+    }
   }
 
-  _applyFront(s, polys, evenOdd = false) {
-    const target = s.frontIsLive ? s.live : s.snapWrap
-    if (!polys) {
-      target.style.clipPath = ''
-      return
-    }
-    target.style.clipPath = polygonsToPath(polys, evenOdd)
+  /** Limit a strip placed at O (extending in dir) to the edge A-B */
+  _stripClip(s, O, dir, A, B) {
+    const pos = (pt) => (pt.x - O.x) * -dir.y + (pt.y - O.y) * dir.x + s.stripLen / 2
+    const y0 = Math.min(pos(A), pos(B))
+    const y1 = Math.max(pos(A), pos(B))
+    return toClip([
+      { x: 0, y: y0 },
+      { x: 40, y: y0 },
+      { x: 40, y: y1 },
+      { x: 0, y: y1 }
+    ])
   }
 }

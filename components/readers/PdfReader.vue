@@ -1,8 +1,8 @@
 <template>
   <div class="w-full h-full flex flex-col">
-    <div ref="stage" class="relative flex-grow min-h-0 flex items-center justify-center">
+    <div ref="stage" style="touch-action: pinch-zoom" class="relative flex-grow min-h-0 flex items-center justify-center">
       <!-- The page is the paper that turns -->
-      <div ref="page" class="relative overflow-hidden shadow-lg" :style="{ width: pdfWidth + 'px', height: pdfHeight + 'px', background: paper }">
+      <div ref="page" class="isolate relative overflow-hidden shadow-lg" :style="{ width: pdfWidth + 'px', height: pdfHeight + 'px', background: paper }">
         <div ref="live" class="absolute inset-0" :style="{ background: paper }">
           <pdf v-if="pdfDocInitParams" ref="pdf" class="w-full" :src="pdfDocInitParams" :page="page" :rotate="rotate" @progress="loadedRatio = $event" @error="error" @num-pages="numPagesLoaded" @link-clicked="linkClicked" @loaded="loadedEvt" @page-loaded="pageLoaded"></pdf>
         </div>
@@ -179,15 +179,22 @@ export default {
       this.flipper ? this.flipper.turn(page > this.page ? 'next' : 'prev', () => this.goToPage(page), 'fade') : this.goToPage(page)
     },
     pageLoaded() {
-      // Wait a frame for the canvas to be painted
-      requestAnimationFrame(() => {
+      // The event fires when drawing starts. Wait until the page is on the canvas (but not forever for heavy pages)
+      const startedAt = performance.now()
+      const check = () => {
+        if (this.isDrawing() && performance.now() - startedAt < 600) return requestAnimationFrame(check)
         const canvas = this.$refs.pdf?.$el?.querySelector('canvas')
         if (canvas?.width && canvas?.height) {
           const aspect = canvas.width / canvas.height
           if (Math.abs(aspect - this.pageAspect) > 0.01) this.pageAspect = aspect
         }
         this.$emit('pdf-page-rendered')
-      })
+      }
+      requestAnimationFrame(check)
+    },
+    isDrawing() {
+      // vue-pdf hides the annotation layer while the canvas is being drawn
+      return this.$refs.pdf?.$el?.querySelector('.annotationLayer')?.style.visibility === 'hidden'
     },
     prev() {
       if (!this.canGoPrev) return
@@ -318,7 +325,7 @@ export default {
       this.resizeObserver = new ResizeObserver(() => this.measureStage())
       this.resizeObserver.observe(this.$refs.stage)
     }
-    this.flipper = new PageFlipper({ host: this.$refs.page, getLive: () => this.$refs.live, getSnapshot: () => this.takeSnapshot() })
+    this.flipper = new PageFlipper({ host: this.$refs.page, getLive: () => this.$refs.live, getSnapshot: () => this.takeSnapshot(), getBack: () => (this.isDrawing() ? null : this.takeSnapshot()) })
     this.flipper.setTheme({ paper: this.paper, dark: false })
 
     this.init()

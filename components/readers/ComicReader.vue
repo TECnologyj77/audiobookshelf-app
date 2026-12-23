@@ -13,7 +13,7 @@
       </div>
     </modals-modal>
 
-    <div ref="stage" class="relative flex-grow min-h-0 overflow-hidden">
+    <div ref="stage" style="touch-action: pinch-zoom" class="isolate relative flex-grow min-h-0 overflow-hidden">
       <div ref="live" class="absolute inset-0 flex justify-center" :style="{ background: paper }">
         <img v-if="mainImg" ref="img" :src="mainImg" class="object-contain comicimg" draggable="false" />
       </div>
@@ -413,7 +413,8 @@ export default {
     }
   },
   mounted() {
-    this.flipper = new PageFlipper({ host: this.$refs.stage, getLive: () => this.$refs.live, getSnapshot: () => snapshotElements(this.$refs.stage, [this.$refs.img], this.paper) })
+    const copyPage = () => snapshotElements(this.$refs.stage, [this.$refs.img], this.paper)
+    this.flipper = new PageFlipper({ host: this.$refs.stage, getLive: () => this.$refs.live, getSnapshot: copyPage, getBack: copyPage })
     this.flipper.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
   },
   beforeDestroy() {
