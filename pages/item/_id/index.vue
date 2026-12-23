@@ -145,6 +145,8 @@
           </div>
         </div>
 
+        <editions-linked-editions v-if="!isPodcast" :library-item="libraryItem" :book-cover-aspect-ratio="bookCoverAspectRatio" />
+
         <!-- tables -->
         <tables-podcast-episodes-table v-if="isPodcast" :library-item="libraryItem" :local-library-item-id="localLibraryItemId" :episodes="episodes" :local-episodes="localLibraryItemEpisodes" :is-local="isLocal" />
 
