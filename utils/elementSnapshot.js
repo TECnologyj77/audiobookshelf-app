@@ -34,6 +34,7 @@ export function snapshotElements(host, elements, background) {
       copy = el.cloneNode(false)
       copy.removeAttribute('class')
       copy.style.objectFit = getComputedStyle(el).objectFit
+      copy.style.objectPosition = getComputedStyle(el).objectPosition
     } else {
       continue
     }

@@ -224,7 +224,7 @@
               <span class="text-[11px] mt-1">{{ item.text }}</span>
             </button>
           </div>
-          <div v-if="isEpub || isPdf" class="reader-setting-row">
+          <div v-if="isEpub || isPdf || isComic" class="reader-setting-row">
             <p class="reader-setting-label">{{ $strings.LabelLayout }}</p>
             <readers-reader-segmented :value="ereaderSettings.spread" :items="spreadItems" :palette="palette" @input="setSetting('spread', $event)" />
           </div>
@@ -706,7 +706,8 @@ export default {
       this.setSetting(key, value)
     },
     settingsUpdated() {
-      this.$refs.readerComponent?.updateSettings?.(this.ereaderSettings)
+      // PDFs and comics follow the app theme, ebooks have their own
+      this.$refs.readerComponent?.updateSettings?.({ ...this.ereaderSettings, theme: this.paletteKey })
       localStorage.setItem('ereaderSettings', JSON.stringify(this.ereaderSettings))
 
       this.initWatchVolume()
