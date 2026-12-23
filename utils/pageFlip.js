@@ -111,12 +111,14 @@ export default class PageFlipper {
    * @param {() => ({el: HTMLElement, release?: Function}|null)} opts.getSnapshot - static copy of the current page
    * @param {() => ({el: HTMLElement, release?: Function}|null)} [opts.getBack] - second static copy of whatever the live
    *   element shows when it is called. Printed on the back of the turning page.
+   * @param {() => HTMLElement} [opts.getSpine] - shading in the middle of a two-page spread. Lies below the turning page.
    */
-  constructor({ host, getLive, getSnapshot, getBack }) {
+  constructor({ host, getLive, getSnapshot, getBack, getSpine }) {
     this.host = host
     this.getLive = getLive
     this.getSnapshot = getSnapshot
     this.getBack = getBack
+    this.getSpine = getSpine
     this.mode = 'curl'
     this.spread = false
     this.rtl = false
@@ -437,6 +439,15 @@ export default class PageFlipper {
     s.sheetEdge.style.cssText = `position:absolute;top:0;width:${pw}px;height:${s.h}px;left:0;box-sizing:border-box;border:1px solid ${dark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.14)'};`
     s.sheet.appendChild(s.sheetEdge)
 
+    // The spine shading is covered by the turning page. The page gets its own as it lands.
+    const spine = s.spread ? this.getSpine?.() : null
+    if (spine) {
+      s.gutter = layer(42)
+      const copy = spine.cloneNode(false)
+      copy.style.zIndex = 'auto'
+      s.gutter.appendChild(copy)
+    }
+
     // Single page forward: the sheet is the page on screen right now. In every other case the sheet
     // shows content of the new page, which can only be copied after the live view moved.
     s.backAfterNavigate = s.spread || !s.isNext
@@ -555,7 +566,7 @@ export default class PageFlipper {
     const fold = s.spread || s.isNext ? p : 1 - p
     const pw = leaf.x1 - leaf.x0
     const front = s.frontIsLive ? s.live : s.snapWrap
-    const backLayers = [s.back, s.blankBack, s.sheet, s.underShade, s.castSide, s.castEnd]
+    const backLayers = [s.back, s.blankBack, s.sheet, s.gutter, s.underShade, s.castSide, s.castEnd]
 
     if (fold <= 0.0005) {
       // Flat page, nothing folded
@@ -595,10 +606,13 @@ export default class PageFlipper {
     const toLocal = (pt) => (mirror ? { x: W - pt.x, y: pt.y } : pt)
     const clip = toClip(folded.map(toLocal))
 
-    const landing = s.spread ? smoothstep(0.7, 1, fold) : 0
+    // Everything that is only there because the page is lifted is gone when it lies flat again
+    const flattening = smoothstep(0.7, 1, fold)
+    const landing = s.spread ? flattening : 0
     const content = s.back || s.blankBack
     s.blankBack.style.visibility = s.back ? 'hidden' : 'visible'
-    for (const el of [content, s.sheet]) {
+    for (const el of [content, s.sheet, s.gutter]) {
+      if (!el) continue
       el.style.visibility = 'visible'
       el.style.transformOrigin = '0 0'
       el.style.transform = matrix
@@ -613,17 +627,18 @@ export default class PageFlipper {
     placeStrip(s.bend, Ml, nl, half)
     s.sheetEdge.style.transform = `translateX(${mirror ? W - leaf.x1 : leaf.x0}px)`
     s.sheet.style.opacity = String(1 - landing)
+    if (s.gutter) s.gutter.style.opacity = String(landing)
 
     // Shadow on the page below
     placeStrip(s.underShade, M, n, half)
     s.underShade.style.visibility = 'visible'
-    s.underShade.style.opacity = String(smoothstep(0, 0.12, fold) * (1 - landing))
+    s.underShade.style.opacity = String(smoothstep(0, 0.12, fold) * (1 - flattening))
 
     // Shadow around the free edges of the sheet
     const dir = (x, y) => ({ x: r.a * x + r.b * y, y: r.b * x + r.d * y })
     const out = dir(cornerRight ? 1 : -1, 0)
     const end = dir(0, top ? -1 : 1)
-    const castOpacity = String(smoothstep(0, 0.1, fold) * (1 - landing))
+    const castOpacity = String(smoothstep(0, 0.1, fold) * (1 - flattening))
     placeStrip(s.castSide, P, out, half)
     placeStrip(s.castEnd, P, end, half)
     // Only along the sheet, not past its corner

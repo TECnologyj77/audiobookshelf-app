@@ -10,7 +10,7 @@
       <div id="viewer" ref="viewer" class="absolute top-0 left-0" :style="{ width: frameWidth + 'px', height: frameHeight + 'px', backgroundColor: palette.bg }"></div>
       <div ref="snapshots" />
       <div ref="backSnapshots" />
-      <div v-if="isSpread && !isScrolled" class="epub-spine pointer-events-none absolute top-0 bottom-0 z-[45]" :class="isDarkPalette ? 'epub-spine-dark' : ''" />
+      <div v-if="isSpread && !isScrolled" ref="spine" class="epub-spine pointer-events-none absolute top-0 bottom-0 z-[33]" :class="isDarkPalette ? 'epub-spine-dark' : ''" />
       <div v-if="!bookReady" class="absolute inset-0 flex items-center justify-center z-20">
         <ui-loading-indicator />
       </div>
@@ -815,7 +815,7 @@ export default {
     const frame = this.$refs.frame
     // Not in data(): these hold DOM nodes and run every frame, Vue should not observe them
     this.snapshotters = [this.$refs.snapshots, this.$refs.backSnapshots].map((container) => new EpubSnapshotter({ host: frame, container, getRendition: () => this.rendition }))
-    this.flipper = new PageFlipper({ host: frame, getLive: () => this.$refs.viewer, getSnapshot: () => this.snapshotters[0].take(), getBack: () => this.snapshotters[1].take() })
+    this.flipper = new PageFlipper({ host: frame, getLive: () => this.$refs.viewer, getSnapshot: () => this.snapshotters[0].take(), getBack: () => this.snapshotters[1].take(), getSpine: () => this.$refs.spine })
     this.flipper.setMode(this.ereaderSettings.pageTurn)
     this.flipper.setTheme({ paper: this.palette.bg, dark: this.palette.dark })
 

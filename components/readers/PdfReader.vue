@@ -1,18 +1,21 @@
 <template>
   <div class="w-full h-full flex flex-col">
     <div ref="stage" style="touch-action: pinch-zoom" class="relative flex-grow min-h-0 flex items-center justify-center">
-      <!-- The page is the paper that turns -->
-      <div ref="page" class="isolate relative overflow-hidden shadow-lg" :style="{ width: pdfWidth + 'px', height: pdfHeight + 'px', background: paper }">
-        <div ref="live" class="absolute inset-0" :style="{ background: paper }">
-          <pdf v-if="pdfDocInitParams" ref="pdf" class="w-full" :src="pdfDocInitParams" :page="page" :rotate="rotate" @progress="loadedRatio = $event" @error="error" @num-pages="numPagesLoaded" @link-clicked="linkClicked" @loaded="loadedEvt" @page-loaded="pageLoaded"></pdf>
+      <!-- The book: one page, or two pages side by side -->
+      <div ref="page" class="isolate relative overflow-hidden" :class="{ 'shadow-lg': !hasBlankPage }" :style="{ width: bookWidth + 'px', height: pdfHeight + 'px', background: bookBackground }">
+        <div ref="live" class="absolute inset-0" :style="{ background: bookBackground }">
+          <div v-for="(slotPage, i) in slotPages" :key="i" class="absolute top-0 h-full overflow-hidden" :class="{ invisible: !visiblePages[i] }" :style="{ left: i * pdfWidth + 'px', width: pdfWidth + 'px', background: paper }">
+            <pdf v-if="pdfSource" ref="pdfs" class="w-full" :src="pdfSource" :page="slotPage" :rotate="rotate" @error="error" @num-pages="numPagesLoaded" @link-clicked="linkClicked" @loaded="loadedEvt" @page-loaded="pageLoaded(i, $event)"></pdf>
+          </div>
         </div>
+        <div v-if="isSpread" ref="spine" class="epub-spine pointer-events-none absolute top-0 bottom-0 z-[33]" />
         <div v-if="loadedRatio > 0 && loadedRatio < 1" class="absolute top-0 left-0 h-1 bg-success z-50" :style="{ width: loadedRatio * 100 + '%' }" />
       </div>
     </div>
 
     <div class="flex-none h-8 w-full px-4 flex items-center" :style="{ color: mutedColor }">
       <div class="flex-grow" />
-      <p class="text-xs">{{ page }} / {{ numPages }}</p>
+      <p class="text-xs">{{ pageLabel }} / {{ numPages }}</p>
     </div>
   </div>
 </template>
@@ -20,7 +23,7 @@
 <script>
 import pdf from '@teckel/vue-pdf'
 import PageFlipper from '@/utils/pageFlip'
-import { snapshotElements, waitForEvent } from '@/utils/elementSnapshot'
+import { snapshotElements } from '@/utils/elementSnapshot'
 import { READER_PALETTES } from './EpubReader.vue'
 
 export default {
@@ -44,7 +47,10 @@ export default {
       numPages: 0,
       windowWidth: 0,
       windowHeight: 0,
-      pdfDocInitParams: null,
+      sourceVersion: 0,
+      documentLoaded: false,
+      slotPages: [1],
+      spreadSetting: 'auto',
       isRefreshing: false,
       stageWidth: 0,
       stageHeight: 0,
@@ -82,11 +88,48 @@ export default {
     mutedColor() {
       return this.palette.muted
     },
+    pdfSource() {
+      // The loading task is shared by both pages and kept out of data(): Vue should not observe pdf.js internals
+      return this.sourceVersion ? this.loadingTask : null
+    },
+    /** Two pages side by side like an open book */
+    isSpread() {
+      if (this.spreadSetting === 'none') return false
+      if (this.spreadSetting === 'both') return true
+      // Auto: unfolded foldables (close to square) and anything wider, unless the pages are landscape (slides)
+      const w = this.stageWidth
+      return this.pageAspect <= 1 && w >= 600 && w >= this.stageHeight * 0.78
+    },
+    /** Page numbers on screen: [left, right], null for an empty side. Page 1 is the cover, on the right. */
+    visiblePages() {
+      if (!this.isSpread) return [this.page]
+      const left = this.page - (this.page % 2)
+      return [left || null, left + 1 <= Math.max(1, this.numPages) ? left + 1 : null]
+    },
+    firstVisiblePage() {
+      return this.visiblePages.find((p) => p) || 1
+    },
+    lastVisiblePage() {
+      return this.visiblePages.filter((p) => p).pop() || 1
+    },
+    pageLabel() {
+      return this.firstVisiblePage === this.lastVisiblePage ? String(this.firstVisiblePage) : `${this.firstVisiblePage}–${this.lastVisiblePage}`
+    },
+    hasBlankPage() {
+      return this.visiblePages.some((p) => !p)
+    },
+    bookBackground() {
+      return this.isSpread ? this.palette.bg : this.paper
+    },
+    /** Width of one page */
     pdfWidth() {
-      // Fit the whole page in the available area (portrait phones, unfolded foldables and tablets)
-      const w = this.stageWidth || window.innerWidth
-      const h = this.stageHeight || window.innerHeight
-      return Math.max(100, Math.floor(Math.min(w - 8, (h - 8) * this.pageAspect)))
+      // Fit the whole book in the available area
+      const w = ((this.stageWidth || window.innerWidth) - 8) / (this.isSpread ? 2 : 1)
+      const h = (this.stageHeight || window.innerHeight) - 8
+      return Math.max(100, Math.floor(Math.min(w, h * this.pageAspect)))
+    },
+    bookWidth() {
+      return this.pdfWidth * (this.isSpread ? 2 : 1)
     },
     pdfHeight() {
       return Math.floor(this.pdfWidth / this.pageAspect)
@@ -95,10 +138,10 @@ export default {
       return false
     },
     canGoNext() {
-      return this.page < this.numPages
+      return this.lastVisiblePage < this.numPages
     },
     canGoPrev() {
-      return this.page > 1
+      return this.firstVisiblePage > 1
     },
     userItemProgress() {
       if (this.isLocal) return this.localItemProgress
@@ -125,6 +168,25 @@ export default {
       return this.isLocal ? this.url : `${serverAddress}${this.url}`
     }
   },
+  watch: {
+    visiblePages: {
+      immediate: true,
+      handler(pages) {
+        // An empty side keeps its last page loaded (hidden). A second page view stays once it was needed:
+        // vue-pdf destroys the shared document when a view is removed.
+        const slots = [...this.slotPages]
+        pages.forEach((page, i) => {
+          if (page) slots[i] = page
+          else if (!slots[i]) slots[i] = 1
+        })
+        if (slots.join() !== this.slotPages.join()) this.slotPages = slots
+      }
+    },
+    isSpread(val) {
+      this.flipper?.cancelAll()
+      this.flipper?.setSpread(val)
+    }
+  },
   methods: {
     async updateProgress() {
       if (!this.keepProgress) return
@@ -135,8 +197,8 @@ export default {
       }
 
       const payload = {
-        ebookLocation: String(this.page),
-        ebookProgress: Math.max(0, Math.min(1, (Number(this.page) - 1) / Number(this.numPages)))
+        ebookLocation: String(this.firstVisiblePage),
+        ebookProgress: Math.max(0, Math.min(1, (Number(this.lastVisiblePage) - 1) / Number(this.numPages)))
       }
 
       // Update local item
@@ -159,6 +221,9 @@ export default {
       }
     },
     loadedEvt() {
+      // Every page view reports this, only the first one restores the position
+      if (this.documentLoaded) return
+      this.documentLoaded = true
       if (this.savedPage && this.savedPage > 0 && this.savedPage <= this.numPages) {
         this.page = this.savedPage
       }
@@ -169,42 +234,64 @@ export default {
       this.numPages = e
     },
     goToPage(page) {
-      if (page < 1 || page > this.numPages || page === this.page) return Promise.resolve()
-      const rendered = this.$refs.pdf ? waitForEvent(this, 'pdf-page-rendered', 1500) : Promise.resolve()
-      this.page = page
+      if (page < 1 || page > this.numPages || this.visiblePages.includes(page)) return Promise.resolve()
+      // Two pages: remember the left one, so folding the phone continues there
+      this.page = this.isSpread ? Math.max(1, page - (page % 2)) : page
       this.updateProgress()
-      return rendered
+      return this.pagesDrawn()
     },
     linkClicked(page) {
       this.flipper ? this.flipper.turn(page > this.page ? 'next' : 'prev', () => this.goToPage(page), 'fade') : this.goToPage(page)
     },
-    pageLoaded() {
-      // The event fires when drawing starts. Wait until the page is on the canvas (but not forever for heavy pages)
+    /** vue-pdf reports a page when it starts drawing it */
+    pageLoaded(slot, page) {
+      this.drawnPages[slot] = page
+      this.pagesDrawn().then(this.updateAspect)
+    },
+    /** Resolves when the visible pages are on their canvas (heavy pages: do not wait forever) */
+    pagesDrawn() {
       const startedAt = performance.now()
-      const check = () => {
-        if (this.isDrawing() && performance.now() - startedAt < 600) return requestAnimationFrame(check)
-        const canvas = this.$refs.pdf?.$el?.querySelector('canvas')
-        if (canvas?.width && canvas?.height) {
-          const aspect = canvas.width / canvas.height
-          if (Math.abs(aspect - this.pageAspect) > 0.01) this.pageAspect = aspect
+      return new Promise((resolve) => {
+        const check = () => {
+          const elapsed = performance.now() - startedAt
+          const loaded = this.visiblePages.every((page, i) => !page || this.drawnPages[i] === page)
+          if ((loaded && !this.isDrawing()) || elapsed > (loaded ? 700 : 1500)) return resolve()
+          requestAnimationFrame(check)
         }
-        this.$emit('pdf-page-rendered')
-      }
-      requestAnimationFrame(check)
+        requestAnimationFrame(check)
+      })
+    },
+    pageViews() {
+      return (this.$refs.pdfs || []).filter((view, i) => this.visiblePages[i])
+    },
+    pageCanvases() {
+      return this.pageViews().map((view) => view.$el.querySelector('canvas'))
     },
     isDrawing() {
       // vue-pdf hides the annotation layer while the canvas is being drawn
-      return this.$refs.pdf?.$el?.querySelector('.annotationLayer')?.style.visibility === 'hidden'
+      return this.pageViews().some((view) => view.$el.querySelector('.annotationLayer')?.style.visibility === 'hidden')
+    },
+    updateAspect() {
+      clearTimeout(this.aspectTimeout)
+      // Do not resize a page that is being turned
+      if (this.flipper?.busy) {
+        this.aspectTimeout = setTimeout(this.updateAspect, 150)
+        return
+      }
+      const canvas = this.pageCanvases()[0]
+      if (!canvas?.width || !canvas?.height) return
+      const aspect = canvas.width / canvas.height
+      if (Math.abs(aspect - this.pageAspect) > 0.01) this.pageAspect = aspect
     },
     prev() {
       if (!this.canGoPrev) return
-      if (!this.flipper) return this.goToPage(this.page - 1)
-      return this.flipper.turn('prev', () => this.goToPage(this.page - 1))
+      if (!this.flipper) return this.goToPage(this.firstVisiblePage - 1)
+      return this.flipper.turn('prev', () => this.goToPage(this.firstVisiblePage - 1))
     },
     next() {
       if (!this.canGoNext) return
-      if (!this.flipper) return this.goToPage(this.page + 1)
-      return this.flipper.turn('next', () => this.goToPage(this.page + 1))
+      if (!this.flipper) return this.goToPage(this.lastVisiblePage + 1)
+      return this.flipper.turn('next', () => this.goToPage(this.lastVisiblePage + 1))
     },
     canDrag() {
       return !!this.flipper && !!this.numPages && !this.flipper.busy
@@ -213,8 +300,8 @@ export default {
       if (!this.canDrag()) return false
       if (direction === 'next' && !this.canGoNext) return false
       if (direction === 'prev' && !this.canGoPrev) return false
-      const target = direction === 'next' ? this.page + 1 : this.page - 1
-      const from = this.page
+      const target = direction === 'next' ? this.lastVisiblePage + 1 : this.firstVisiblePage - 1
+      const from = this.firstVisiblePage
       return this.flipper.beginDrag(direction, point, {
         navigate: () => this.goToPage(target),
         revert: () => this.goToPage(from)
@@ -228,15 +315,30 @@ export default {
     },
     updateSettings(settings) {
       this.theme = settings?.theme || 'dark'
+      this.spreadSetting = settings?.spread || 'auto'
       const mode = settings?.pageTurn === 'scroll' ? 'slide' : settings?.pageTurn
       this.flipper?.setMode(mode || 'curl')
       this.flipper?.setTheme({ paper: this.paper, dark: false })
     },
     takeSnapshot() {
-      const canvases = Array.from(this.$refs.pdf?.$el?.querySelectorAll('canvas') || [])
-      return snapshotElements(this.$refs.page, canvases, this.paper)
+      const snapshot = snapshotElements(this.$refs.page, this.pageCanvases(), this.paper)
+      if (!snapshot) return null
+      // Empty side next to the cover or after the last page
+      this.visiblePages.forEach((page, i) => {
+        if (page) return
+        const blank = document.createElement('div')
+        blank.style.cssText = `position:absolute;top:0;left:${i * this.pdfWidth}px;width:${this.pdfWidth}px;height:100%;background:${this.bookBackground};`
+        snapshot.el.appendChild(blank)
+      })
+      return snapshot
     },
     measureStage() {
+      clearTimeout(this.measureTimeout)
+      // The status bar hides when a drag starts: do not re-layout under the finger
+      if (this.flipper?.busy) {
+        this.measureTimeout = setTimeout(this.measureStage, 150)
+        return
+      }
       const rect = this.$refs.stage?.getBoundingClientRect()
       if (!rect) return
       this.stageWidth = rect.width
@@ -277,13 +379,7 @@ export default {
         return
       }
 
-      // Force Vue to re-render the PDF component by creating a new object
-      this.pdfDocInitParams = {
-        url: this.ebookUrl,
-        httpHeaders: {
-          Authorization: `Bearer ${newAccessToken}`
-        }
-      }
+      this.loadDocument(newAccessToken)
       this.isRefreshing = false
     },
     async error(err) {
@@ -299,13 +395,26 @@ export default {
       this.windowHeight = window.innerHeight
       this.measureStage()
     },
-    init() {
-      this.pdfDocInitParams = {
-        url: this.ebookUrl,
-        httpHeaders: {
-          Authorization: `Bearer ${this.userToken}`
+    loadDocument(token) {
+      this.documentLoaded = false
+      this.drawnPages = []
+      this.loadingTask = pdf.createLoadingTask(
+        {
+          url: this.ebookUrl,
+          httpHeaders: {
+            Authorization: `Bearer ${token}`
+          }
+        },
+        {
+          onProgress: ({ loaded, total }) => {
+            this.loadedRatio = total ? Math.min(loaded / total, 1) : 0
+          }
         }
-      }
+      )
+      this.sourceVersion++
+    },
+    init() {
+      this.loadDocument(this.userToken)
     }
   },
   mounted() {
@@ -325,7 +434,8 @@ export default {
       this.resizeObserver = new ResizeObserver(() => this.measureStage())
       this.resizeObserver.observe(this.$refs.stage)
     }
-    this.flipper = new PageFlipper({ host: this.$refs.page, getLive: () => this.$refs.live, getSnapshot: () => this.takeSnapshot(), getBack: () => (this.isDrawing() ? null : this.takeSnapshot()) })
+    this.flipper = new PageFlipper({ host: this.$refs.page, getLive: () => this.$refs.live, getSnapshot: () => this.takeSnapshot(), getBack: () => (this.isDrawing() ? null : this.takeSnapshot()), getSpine: () => this.$refs.spine })
+    this.flipper.setSpread(this.isSpread)
     this.flipper.setTheme({ paper: this.paper, dark: false })
 
     this.init()
@@ -339,6 +449,8 @@ export default {
     }
     window.removeEventListener('resize', this.screenOrientationChange)
     this.resizeObserver?.disconnect()
+    clearTimeout(this.measureTimeout)
+    clearTimeout(this.aspectTimeout)
     this.flipper?.destroy()
   }
 }
