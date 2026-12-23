@@ -1,7 +1,7 @@
 <template>
   <div v-if="isBook && (editions.length || canLink)" class="w-full py-3">
     <div class="flex items-center mb-2">
-      <p class="text-fg-muted uppercase text-sm flex-grow">{{ editions.length ? $strings.HeaderAlsoAvailableAs : $strings.HeaderOtherEditions }}</p>
+      <p class="text-fg-muted text-sm flex-grow">{{ editions.length ? $strings.HeaderAlsoAvailableAs : $strings.HeaderOtherEditions }}</p>
       <button v-if="canLink" type="button" class="flex items-center text-sm text-fg-muted px-1 py-1" @click="openLinkSheet"><span class="material-symbols text-base mr-1">add_link</span>{{ $strings.ButtonLinkEdition }}</button>
     </div>
 
@@ -29,7 +29,7 @@
         <p class="text-sm truncate">{{ titleOf(edition) }}</p>
         <p class="text-xs text-fg-muted truncate">{{ subtitleOf(edition) }}</p>
         <div v-if="progressOf(edition) > 0" class="h-0.5 w-full bg-fg/10 rounded mt-1 overflow-hidden">
-          <div class="h-full bg-yellow-400" :style="{ width: Math.round(progressOf(edition) * 100) + '%' }" />
+          <div class="h-full bg-brass" :style="{ width: Math.round(progressOf(edition) * 100) + '%' }" />
         </div>
       </div>
       <div class="flex-none flex items-center">

@@ -2,6 +2,7 @@
   <!-- Main container - only shows when playback session exists, applies fullscreen/platform classes -->
   <div v-if="playbackSession" v-show="!hiddenForReader" id="streamContainer" class="fixed top-0 left-0 layout-wrapper right-0 z-50 pointer-events-none" :class="{ fullscreen: showFullscreen, 'ios-player': $platform === 'ios', 'web-player': $platform === 'web' }">
     <!-- Fullscreen overlays: colored background and menu overlays -->
+    <transition name="player-overlay">
     <div v-if="showFullscreen" class="w-full h-full z-10 absolute top-0 left-0 pointer-events-auto" :style="{ backgroundColor: coverRgb }">
       <!-- Background gradient for player -->
       <div class="w-full h-full absolute top-0 left-0 pointer-events-none" style="background: var(--gradient-audio-player)" />
@@ -24,20 +25,25 @@
       <!-- Playback method indicator (Direct/Local/Transcode) -->
       <p class="top-4 absolute left-0 right-0 mx-auto text-center uppercase tracking-widest text-opacity-75 z-50" :class="{ 'text-black text-opacity-75': coverBgIsLight && theme !== 'black' }" style="font-size: 10px">{{ isDirectPlayMethod ? $strings.LabelPlaybackDirect : isLocalPlayMethod ? $strings.LabelPlaybackLocal : $strings.LabelPlaybackTranscode }}</p>
     </div>
+    </transition>
 
     <!-- Overall book progress bar -->
     <div v-if="playerSettings.useChapterTrack && playerSettings.useTotalTrack && showFullscreen" class="absolute total-track w-full z-30 px-6">
       <div class="flex">
-        <p class="font-mono text-fg" style="font-size: 0.8rem">{{ currentTimePretty }}</p>
+        <p class="text-fg tabular-nums text-sm">{{ currentTimePretty }}</p>
         <div class="flex-grow" />
-        <p class="font-mono text-fg" style="font-size: 0.8rem">{{ totalTimeRemainingPretty }}</p>
+        <p class="text-fg-muted tabular-nums text-sm">{{ totalTimeRemainingPretty }}</p>
       </div>
-      <div class="w-full">
+      <div class="w-full relative">
         <div class="h-1 w-full bg-track/50 relative rounded-full overflow-hidden">
           <div ref="totalReadyTrack" class="h-full bg-track-buffered absolute top-0 left-0 pointer-events-none rounded-full" />
           <div ref="totalBufferedTrack" class="h-full bg-track absolute top-0 left-0 pointer-events-none rounded-full" />
           <div ref="totalPlayedTrack" class="h-full bg-track-cursor absolute top-0 left-0 pointer-events-none rounded-full" />
         </div>
+        <template v-if="showFullscreen">
+            <span v-for="tick in totalTrackChapterTicks" :key="`tick-${tick}`" class="absolute top-0 h-full w-0.5 bg-black/60 pointer-events-none" :style="{ left: tick + '%' }" />
+            <span v-for="mark in totalTrackBookmarks" :key="`mark-${mark}`" class="player-bookmark-mark" :style="{ left: mark + '%' }" />
+          </template>
       </div>
     </div>
 
@@ -61,23 +67,21 @@
       <p class="author-text text-fg text-opacity-75 truncate">{{ authorName }}</p>
     </div>
 
-    <div id="playerContent" class="playerContainer w-full z-20 absolute bottom-0 left-0 right-0 p-2 pointer-events-auto transition-all" :style="{ backgroundColor: showFullscreen ? '' : coverRgb }" @click="clickContainer">
+    <div id="playerContent" class="playerContainer w-full z-20 absolute bottom-0 left-0 right-0 p-2 pointer-events-auto" :style="{ backgroundColor: showFullscreen ? '' : coverRgb }" @click="clickContainer">
       <!-- Top controls bar - fullscreen only: bookmarks, speed, sleep timer, chapters -->
-      <div v-if="showFullscreen" class="absolute bottom-4 left-0 right-0 w-full pb-4 pt-2 mx-auto px-6" style="max-width: 414px">
-        <div class="flex items-center justify-between pointer-events-auto">
-          <span v-if="!isPodcast && serverLibraryItemId && socketConnected" class="material-symbols text-3xl text-fg-muted cursor-pointer" :class="{ fill: bookmarks.length }" @click="$emit('showBookmarks')">bookmark</span>
-          <!-- hidden for podcasts but still using this as a placeholder -->
-          <span v-else class="material-symbols text-3xl text-white text-opacity-0">bookmark</span>
+      <div v-if="showFullscreen" class="absolute bottom-4 left-0 right-0 w-full mx-auto px-6" style="max-width: 414px">
+        <div class="flex items-center justify-evenly pointer-events-auto">
+          <span v-if="!isPodcast && serverLibraryItemId && socketConnected" class="player-action material-symbols text-3xl text-fg-muted cursor-pointer" :class="{ fill: bookmarks.length }" aria-label="Bookmarks" @click="$emit('showBookmarks')">bookmark</span>
 
-          <span class="font-mono text-fg-muted cursor-pointer" style="font-size: 1.35rem" @click="$emit('selectPlaybackSpeed')">{{ currentPlaybackRate }}x</span>
-          <svg v-if="!sleepTimerRunning" xmlns="http://www.w3.org/2000/svg" class="h-7 w-7 text-fg-muted cursor-pointer" fill="none" viewBox="0 0 24 24" stroke="currentColor" @click.stop="$emit('showSleepTimer')">
+          <button type="button" class="h-9 px-3 rounded-full border border-fg/25 text-fg font-semibold tabular-nums" aria-label="Playback speed" @click="$emit('selectPlaybackSpeed')">{{ currentPlaybackRate }}x</button>
+          <svg v-if="!sleepTimerRunning" xmlns="http://www.w3.org/2000/svg" class="player-action p-2.5 text-fg-muted cursor-pointer" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-label="Sleep timer" @click.stop="$emit('showSleepTimer')">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
           </svg>
-          <div v-else class="h-7 w-7 flex items-center justify-around cursor-pointer" @click.stop="$emit('showSleepTimer')">
-            <p class="text-xl font-mono text-success">{{ sleepTimeRemainingPretty }}</p>
+          <div v-else class="player-action flex items-center justify-around cursor-pointer" @click.stop="$emit('showSleepTimer')">
+            <p class="font-semibold tabular-nums text-brass">{{ sleepTimeRemainingPretty }}</p>
           </div>
 
-          <span class="material-symbols text-3xl text-fg cursor-pointer" :class="chapters.length ? 'text-opacity-75' : 'text-opacity-10'" @click="clickChaptersBtn">format_list_bulleted</span>
+          <span class="player-action material-symbols text-3xl cursor-pointer" :class="showChaptersPane ? 'text-brass' : chapters.length ? 'text-fg text-opacity-75' : 'text-fg text-opacity-10'" aria-label="Chapters" @click="clickChaptersBtn">format_list_bulleted</span>
         </div>
       </div>
       <div v-else class="w-full h-full absolute top-0 left-0 pointer-events-none" style="background: var(--gradient-minimized-audio-player)" />
@@ -107,10 +111,11 @@
       <!-- Chapter progress bar -->
       <div id="playerTrack" class="absolute left-0 w-full px-6">
         <div class="flex pointer-events-none">
-          <p class="font-mono text-fg" style="font-size: 0.8rem" ref="currentTimestamp">0:00</p>
+          <p class="text-fg tabular-nums text-sm" ref="currentTimestamp">0:00</p>
           <div class="flex-grow" />
-          <p class="font-mono text-fg" style="font-size: 0.8rem">{{ timeRemainingPretty }}</p>
+          <p class="text-fg-muted tabular-nums text-sm">{{ timeRemainingPretty }}</p>
         </div>
+        <div class="relative">
         <div ref="track" class="h-1.5 w-full bg-track/50 relative rounded-full overflow-hidden" :class="{ 'animate-pulse': showLoadingState }" @click.stop>
           <div ref="readyTrack" class="h-full bg-track-buffered absolute top-0 left-0 rounded-full pointer-events-none" />
           <div ref="bufferedTrack" class="h-full bg-track absolute top-0 left-0 rounded-full pointer-events-none" />
@@ -119,8 +124,16 @@
             <div class="bg-track-cursor rounded-full w-3.5 h-3.5 pointer-events-none" />
           </div>
         </div>
+        <template v-if="showFullscreen">
+            <span v-for="tick in mainTrackChapterTicks" :key="`tick-${tick}`" class="absolute top-0 h-full w-0.5 bg-black/60 pointer-events-none" :style="{ left: tick + '%' }" />
+            <span v-for="mark in mainTrackBookmarks" :key="`mark-${mark}`" class="player-bookmark-mark" :style="{ left: mark + '%' }" />
+          </template>
+        </div>
       </div>
     </div>
+
+    <!-- Chapters beside the controls on wide windows -->
+    <app-player-chapters-pane v-if="showChaptersPane && showFullscreen" :chapters="chapters" :current-chapter="currentChapter" :playback-rate="currentPlaybackRate" @select="selectChapter" @close="showChaptersPane = false" />
 
     <!-- Chapters modal - lists chapters for navigation -->
     <modals-chapters-modal v-model="showChapterModal" :current-chapter="currentChapter" :chapters="chapters" :playback-rate="currentPlaybackRate" @select="selectChapter" />
@@ -183,10 +196,12 @@ export default {
       draggingCurrentTime: 0,
       syncStatus: 0,
       showMoreMenuDialog: false,
-      coverRgb: 'rgb(55, 56, 56)',
+      coverRgb: 'rgb(47, 40, 34)',
       coverBgIsLight: false,
       titleMarquee: null,
-      isRefreshingUI: false
+      isRefreshingUI: false,
+      autoExpandedForTabletop: false,
+      showChaptersPane: false
     }
   },
   watch: {
@@ -195,12 +210,31 @@ export default {
       if (!hidden) this.$nextTick(() => this.refreshUI())
     },
     showFullscreen(val) {
+      this.animateCoverTravel()
+      if (!val) {
+        this.autoExpandedForTabletop = false
+        this.showChaptersPane = false
+      }
       this.updateScreenSize()
       this.$store.commit('setPlayerFullscreen', !!val)
       document.querySelector('body').style.backgroundColor = this.showFullscreen ? this.coverRgb : ''
     },
     bookCoverAspectRatio() {
       this.updateScreenSize()
+    },
+    devicePosture(posture, previousPosture) {
+      if (posture === 'tabletop') this.showChaptersPane = false
+      if (posture === 'tabletop') {
+        // Standing the device on its hinge is a request for the now playing view
+        const isBusy = this.$store.state.globals.isModalOpen || this.$store.state.showReader
+        if (this.playbackSession && !this.showFullscreen && !isBusy) {
+          this.expandToFullscreen()
+          this.autoExpandedForTabletop = true
+        }
+      } else if (previousPosture === 'tabletop' && this.autoExpandedForTabletop) {
+        this.collapseFullscreen()
+      }
+      this.screenOrientationChange()
     },
     title(val) {
       if (this.titleMarquee) this.titleMarquee.init(val)
@@ -272,17 +306,43 @@ export default {
     bookCoverAspectRatio() {
       return this.$store.getters['libraries/getBookCoverAspectRatio']
     },
+    devicePosture() {
+      return this.$store.state.globals.foldState.posture
+    },
+    allChapterTicks() {
+      if (this.chapters.length < 2 || !this.totalDuration) return []
+      return this.chapters.slice(1).map((chapter) => (chapter.start / this.totalDuration) * 100)
+    },
+    allBookmarkMarks() {
+      if (!this.totalDuration) return []
+      return this.bookmarks.map((bookmark) => (bookmark.time / this.totalDuration) * 100)
+    },
+    totalTrackChapterTicks() {
+      return this.allChapterTicks
+    },
+    totalTrackBookmarks() {
+      return this.allBookmarkMarks
+    },
+    mainTrackChapterTicks() {
+      return this.playerSettings.useChapterTrack ? [] : this.allChapterTicks
+    },
+    mainTrackBookmarks() {
+      if (!this.playerSettings.useChapterTrack || !this.currentChapter) return this.allBookmarkMarks
+      const { start, end } = this.currentChapter
+      return this.bookmarks.filter((bookmark) => bookmark.time >= start && bookmark.time < end).map((bookmark) => ((bookmark.time - start) / (end - start)) * 100)
+    },
     bookCoverWidth() {
       if (this.showFullscreen) return this.fullscreenBookCoverWidth
-      return 46 / this.bookCoverAspectRatio
+      return 48 / this.bookCoverAspectRatio
     },
     fullscreenBookCoverWidth() {
-      if (this.windowWidth < this.windowHeight) {
-        // Portrait
+      // Keep in sync with the two column media queries below
+      if (this.windowWidth < this.windowHeight && this.windowWidth < 600) {
+        // Single column
         let sideSpace = 20
         if (this.bookCoverAspectRatio === 1.6) sideSpace += (this.windowWidth - sideSpace) * 0.375
 
-        const availableHeight = this.windowHeight - 400
+        const availableHeight = this.windowHeight - 412
         let width = this.windowWidth - sideSpace
         const totalHeight = width * this.bookCoverAspectRatio
         if (totalHeight > availableHeight) {
@@ -290,7 +350,7 @@ export default {
         }
         return width
       } else {
-        // Landscape
+        // Two columns
         const heightScale = (this.windowHeight - 200) / 651
         if (this.bookCoverAspectRatio === 1) {
           return 260 * heightScale
@@ -435,13 +495,17 @@ export default {
     },
     clickChaptersBtn() {
       if (!this.chapters.length) return
+      if (this.windowWidth >= 600 && this.devicePosture !== 'tabletop') {
+        this.showChaptersPane = !this.showChaptersPane
+        return
+      }
       this.showChapterModal = true
     },
     async coverImageLoaded(fullCoverUrl) {
       if (!fullCoverUrl) return
       const avg = await getAverageColorFromCoverUrl(this, fullCoverUrl)
       if (!avg) {
-        this.coverRgb = 'rgb(55, 56, 56)'
+        this.coverRgb = 'rgb(47, 40, 34)'
         this.coverBgIsLight = false
       } else {
         this.coverRgb = avg.rgba
@@ -709,7 +773,7 @@ export default {
       if (!e.changedTouches || this.$store.state.globals.isModalOpen) return
       const touchPosY = e.changedTouches[0].pageY
       // when minimized only listen to touchstart on the player
-      if (!this.showFullscreen && touchPosY < window.innerHeight - 120) return
+      if (!this.showFullscreen && !e.target.closest?.('#playerContent, .cover-wrapper, .title-author-texts')) return
 
       // for ios
       if (!this.showFullscreen && e.pageX < 20) {
@@ -955,6 +1019,57 @@ export default {
 
       this.isRefreshingUI = false
     },
+    getCoverRect() {
+      // The cover can be fitted inside a larger wrapper, so work out where the picture itself sits
+      const wrapper = this.$el?.querySelector?.('.cover-wrapper')
+      if (!wrapper) return null
+      const box = wrapper.getBoundingClientRect()
+      if (!box.width || !box.height) return null
+      const ratio = this.bookCoverAspectRatio || 1
+      const width = Math.min(box.width, box.height / ratio)
+      const height = width * ratio
+      return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height }
+    },
+    async animateCoverTravel() {
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+      this.finishCoverTravel?.()
+
+      const wrapper = this.$el?.querySelector?.('.cover-wrapper')
+      const src = wrapper?.querySelector('img')?.src
+      const from = this.getCoverRect()
+      if (!src || !from) return
+
+      await this.$nextTick()
+      const to = this.getCoverRect()
+      if (!to) return
+
+      // Fly a copy of the cover at its larger size so it stays sharp, while the real one waits underneath
+      const large = from.width > to.width ? from : to
+      const ghost = document.createElement('img')
+      ghost.src = src
+      ghost.className = 'player-cover-ghost'
+      ghost.style.left = large.left + 'px'
+      ghost.style.top = large.top + 'px'
+      ghost.style.width = large.width + 'px'
+      ghost.style.height = large.height + 'px'
+      document.body.appendChild(ghost)
+      wrapper.style.visibility = 'hidden'
+
+      const place = (rect) => `translate(${rect.left - large.left}px, ${rect.top - large.top}px) scale(${rect.width / large.width})`
+      const travel = ghost.animate([{ transform: place(from) }, { transform: place(to) }], { duration: 280, easing: 'cubic-bezier(0.2, 0, 0, 1)' })
+
+      this.finishCoverTravel = () => {
+        ghost.remove()
+        wrapper.style.visibility = ''
+        this.finishCoverTravel = null
+      }
+      travel.onfinish = () => this.finishCoverTravel?.()
+
+      // Everything else fades in at its new position
+      this.$el.querySelectorAll('.title-author-texts, #playerContent, .total-track').forEach((el) => {
+        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 60, easing: 'ease-out', fill: 'backwards' })
+      })
+    },
     measureAndUpdateTrackWidth() {
       if (!this.$refs.track) {
         console.error('Track not loaded', this.$refs)
@@ -978,14 +1093,14 @@ export default {
       this.windowHeight = window.innerHeight
       this.windowWidth = window.innerWidth
       const coverHeight = this.fullscreenBookCoverWidth * this.bookCoverAspectRatio
-      const coverImageWidthCollapsed = 46 / this.bookCoverAspectRatio
-      const titleAuthorLeftOffsetCollapsed = 30 + coverImageWidthCollapsed
-      const titleAuthorWidthCollapsed = this.windowWidth - 128 - titleAuthorLeftOffsetCollapsed - 10
+      const coverImageWidthCollapsed = 48 / this.bookCoverAspectRatio
+      const titleAuthorLeftOffsetCollapsed = 24 + coverImageWidthCollapsed
+      const titleAuthorWidthCollapsed = this.$store.getters['globals/getContentWidth'] - 140 - titleAuthorLeftOffsetCollapsed - 8
 
       document.documentElement.style.setProperty('--cover-image-width', this.fullscreenBookCoverWidth + 'px')
       document.documentElement.style.setProperty('--cover-image-height', coverHeight + 'px')
       document.documentElement.style.setProperty('--cover-image-width-collapsed', coverImageWidthCollapsed + 'px')
-      document.documentElement.style.setProperty('--cover-image-height-collapsed', 46 + 'px')
+      document.documentElement.style.setProperty('--cover-image-height-collapsed', 48 + 'px')
       document.documentElement.style.setProperty('--title-author-left-offset-collapsed', titleAuthorLeftOffsetCollapsed + 'px')
       document.documentElement.style.setProperty('--title-author-width-collapsed', titleAuthorWidthCollapsed + 'px')
     },
@@ -1017,6 +1132,7 @@ export default {
     this.$nextTick(this.init)
   },
   beforeDestroy() {
+    this.finishCoverTravel?.()
     if (screen.orientation) {
       // Not available on ios
       screen.orientation.removeEventListener('change', this.screenOrientationChange)
@@ -1049,23 +1165,29 @@ export default {
 :root {
   --cover-image-width: 0px;
   --cover-image-height: 0px;
-  --cover-image-width-collapsed: 46px;
-  --cover-image-height-collapsed: 46px;
+  --cover-image-width-collapsed: 48px;
+  --cover-image-height-collapsed: 48px;
   --title-author-left-offset-collapsed: 80px;
   --title-author-width-collapsed: 40%;
 }
 
 .playerContainer {
-  height: 120px;
+  height: var(--mini-player-height);
 }
 .fullscreen .playerContainer {
-  height: 200px;
+  height: 212px;
 }
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .playerContainer {
     width: 50%;
     left: 50%;
   }
+}
+#streamContainer:not(.fullscreen) {
+  left: var(--shell-left);
+  height: calc(100vh - env(safe-area-inset-top) - var(--shell-bottom));
+  min-height: 0;
+  max-height: calc(100vh - env(safe-area-inset-top) - var(--shell-bottom));
 }
 #playerContent {
   box-shadow: 0px -8px 8px #11111155;
@@ -1074,9 +1196,77 @@ export default {
   box-shadow: none;
 }
 
+/* Mini player: slim progress line along the top edge */
+#streamContainer:not(.fullscreen) #playerContent {
+  padding: 0;
+  box-shadow: none;
+  border-top: 1px solid rgb(var(--color-border) / 0.5);
+}
+#streamContainer:not(.fullscreen) #playerTrack {
+  top: 0;
+  bottom: unset;
+  padding: 0;
+}
+#streamContainer:not(.fullscreen) #playerTrack > .flex {
+  display: none;
+}
+#streamContainer:not(.fullscreen) #playerTrack [class*='h-1.5'] {
+  height: 3px;
+  border-radius: 0;
+}
+.fullscreen .title-text {
+  font-family: 'Literata', Georgia, serif;
+  font-weight: 500;
+}
+.player-overlay-enter-active,
+.player-overlay-leave-active {
+  transition: opacity 0.2s ease;
+}
+.player-overlay-enter,
+.player-overlay-leave-to {
+  opacity: 0;
+}
+.player-cover-ghost {
+  position: fixed;
+  z-index: 60;
+  transform-origin: top left;
+  pointer-events: none;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px #00000066;
+}
+.player-action {
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.player-bookmark-mark {
+  position: absolute;
+  top: -7px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background-color: rgb(var(--color-brass));
+  pointer-events: none;
+}
+.player-chapters-pane {
+  left: 25px;
+  top: 50px;
+  width: calc(50% - 25px);
+  height: calc(100% - 85px);
+}
+@media (orientation: portrait) and (min-width: 600px) {
+  .player-chapters-pane {
+    width: calc(50% - 41px);
+  }
+}
+.posture-book .player-chapters-pane {
+  width: calc(var(--fold-left) - 41px);
+}
+
 #playerTrack {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: margin;
   bottom: 35px;
   max-width: 100%;
 }
@@ -1085,17 +1275,15 @@ export default {
 }
 
 .cover-wrapper {
-  bottom: 68px;
-  left: 24px;
+  bottom: 12px;
+  left: 12px;
   height: var(--cover-image-height-collapsed);
   width: var(--cover-image-width-collapsed);
-  transition: all 0.25s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: left, bottom, width, height;
   transform-origin: left bottom;
   border-radius: 3px;
   overflow: hidden;
 }
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .cover-wrapper {
     left: 25px !important;
     top: 50px;
@@ -1117,58 +1305,54 @@ export default {
 }
 
 .total-track {
-  bottom: 215px;
+  bottom: 227px;
   left: 0;
   right: 0;
 }
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .total-track {
     left: 50%;
     width: 50%;
   }
 }
 
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .title-author-texts {
     left: 50% !important;
     width: 50% !important;
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 .title-author-texts {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: left, bottom, width, height;
   transform-origin: left bottom;
 
   width: var(--title-author-width-collapsed);
-  bottom: 76px;
+  bottom: 16px;
   left: var(--title-author-left-offset-collapsed);
   text-align: left;
 }
 .title-author-texts .title-text {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: font-size;
   font-size: 0.85rem;
   line-height: 1.5;
 }
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .title-author-texts .title-text {
     font-size: larger !important;
   }
 }
 .title-author-texts .author-text {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: font-size;
   font-size: 0.75rem;
   line-height: 1.2;
 }
-@media (orientation: landscape) {
+@media (orientation: landscape), (min-width: 600px) {
   .fullscreen .title-author-texts .author-text {
     font-size: inherit !important;
   }
 }
 
 .fullscreen .title-author-texts {
-  bottom: calc(50% - var(--cover-image-height) / 2 + 50px);
+  bottom: max(calc(50% - var(--cover-image-height) / 2 + 62px), 264px);
   width: 80%;
   left: 10%;
   text-align: center;
@@ -1183,16 +1367,11 @@ export default {
 }
 
 #playerControls {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: width, bottom;
-  width: 128px;
-  padding-right: 24px;
-  bottom: 70px;
+  width: 140px;
+  padding-right: 12px;
+  bottom: 16px;
 }
 #playerControls .jump-icon {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: font-size;
-
   margin: 0px 0px;
   font-size: 1.6rem;
 }
@@ -1200,9 +1379,6 @@ export default {
   margin-top: 2px;
 }
 #playerControls .play-btn {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: padding, margin, height, width, min-width, min-height;
-
   height: 40px;
   width: 40px;
   min-width: 40px;
@@ -1210,9 +1386,6 @@ export default {
   margin: 0px 7px;
 }
 #playerControls .play-btn .material-symbols {
-  transition: all 0.15s cubic-bezier(0.39, 0.575, 0.565, 1);
-  transition-property: font-size;
-
   font-size: 1.5rem;
 }
 
@@ -1221,7 +1394,7 @@ export default {
   height: var(--cover-image-height);
   width: var(--cover-image-width);
   left: calc(50% - (calc(var(--cover-image-width)) / 2));
-  bottom: calc(50% + 120px - (calc(var(--cover-image-height)) / 2));
+  bottom: calc(50% + 132px - (calc(var(--cover-image-height)) / 2));
   border-radius: 16px;
   overflow: hidden;
 }
@@ -1230,7 +1403,7 @@ export default {
   width: 100%;
   padding-left: 24px;
   padding-right: 24px;
-  bottom: 78px;
+  bottom: 82px;
   left: 0;
 }
 .fullscreen #playerControls .jump-icon {
@@ -1247,5 +1420,63 @@ export default {
 }
 .fullscreen #playerControls .play-btn .material-symbols {
   font-size: 2.1rem;
+}
+
+/* Device held upright with the hinge running down the middle: leave a gutter for the crease */
+@media (orientation: portrait) and (min-width: 600px) {
+  .fullscreen .cover-wrapper {
+    width: calc(50% - 41px) !important;
+  }
+}
+
+/* Half open with a vertical hinge: cover on the left page, everything else on the right */
+.posture-book .fullscreen .cover-wrapper {
+  width: calc(var(--fold-left) - 41px) !important;
+}
+.posture-book .fullscreen .playerContainer,
+.posture-book .fullscreen .total-track {
+  left: var(--fold-right);
+  width: calc(100% - var(--fold-right));
+}
+.posture-book .fullscreen .title-author-texts {
+  left: var(--fold-right) !important;
+  width: calc(100% - var(--fold-right)) !important;
+}
+
+/* Half open with a horizontal hinge: cover and title stand up, controls lie flat */
+.posture-tabletop .fullscreen .cover-wrapper {
+  left: 76px !important;
+  top: 16px;
+  bottom: auto;
+  width: calc(var(--fold-top) - 32px) !important;
+  height: calc(var(--fold-top) - 32px) !important;
+}
+.posture-tabletop .fullscreen .title-author-texts {
+  left: calc(var(--fold-top) + 44px) !important;
+  width: calc(100% - var(--fold-top) - 44px) !important;
+  top: 0;
+  bottom: auto;
+  height: var(--fold-top);
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* This block fills the upper half to center its text, so only the text can take taps */
+  pointer-events: none;
+}
+.posture-tabletop .fullscreen .title-author-texts > * {
+  pointer-events: auto;
+}
+/* Read from a distance when the device is standing on a table */
+.posture-tabletop .fullscreen .title-author-texts .title-text {
+  font-size: 1.6rem !important;
+}
+.posture-tabletop .fullscreen .title-author-texts .author-text {
+  font-size: 1.15rem !important;
+}
+.posture-tabletop .fullscreen .playerContainer,
+.posture-tabletop .fullscreen .total-track {
+  left: 0;
+  width: 100%;
 }
 </style>

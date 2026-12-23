@@ -1,12 +1,12 @@
 <template>
-  <div ref="wrapper" class="modal modal-bg w-full h-full max-h-screen fixed top-0 left-0 bg-primary bg-opacity-75 flex items-center justify-center z-50 opacity-0">
+  <div ref="wrapper" class="modal modal-fold-aware modal-bg w-full h-full max-h-screen fixed top-0 left-0 bg-primary bg-opacity-75 flex items-center justify-center z-50 opacity-0">
     <div class="absolute top-0 left-0 w-full h-40 bg-gradient-to-b from-black to-transparent opacity-90 pointer-events-none" />
 
-    <div class="absolute z-40 top-11 right-4 h-10 w-10 flex items-center justify-center cursor-pointer text-white hover:text-gray-300" @click="show = false">
+    <div class="modal-close absolute z-40 top-11 right-4 h-10 w-10 flex items-center justify-center cursor-pointer text-white hover:text-gray-300" @click="show = false">
       <span class="material-symbols text-4xl">close</span>
     </div>
     <slot name="outer" />
-    <div ref="content" style="min-height: 200px" class="relative text-fg max-h-screen" :style="{ height: modalHeight, width: modalWidth, maxWidth: maxWidth }" v-click-outside="clickBg">
+    <div ref="content" style="min-height: 200px" class="modal-content relative text-fg max-h-screen" :style="{ height: modalHeight, width: modalWidth, maxWidth: maxWidth }" v-click-outside="clickBg">
       <slot />
     </div>
   </div>
@@ -74,7 +74,19 @@ export default {
       if (this.processing && this.persistent) return
       if (ev && ev.srcElement && ev.srcElement.classList && ev.srcElement.classList.contains('modal-bg')) {
         this.show = false
+        if (ev.type === 'touchstart') this.ignoreClickAfterTouch()
       }
+    },
+    ignoreClickAfterTouch() {
+      // The dialog is gone by the time this touch becomes a click, which would otherwise hit what was behind it
+      const ignoreClick = (event) => {
+        event.stopPropagation()
+        event.preventDefault()
+        stopIgnoring()
+      }
+      const stopIgnoring = () => document.removeEventListener('click', ignoreClick, true)
+      document.addEventListener('click', ignoreClick, true)
+      setTimeout(stopIgnoring, 500)
     },
     setShow() {
       this.$store.commit('globals/setIsModalOpen', true)

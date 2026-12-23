@@ -16,13 +16,20 @@ export default {
     return {
       loading: true,
       authors: [],
-      loadedLibraryId: null,
-      cardWidth: 200
+      loadedLibraryId: null
     }
   },
   computed: {
     currentLibraryId() {
       return this.$store.state.libraries.currentLibraryId
+    },
+    cardWidth() {
+      const minCardWidth = 160
+      const cardPadding = 16
+      // 32px of page padding, plus 1px because innerWidth is rounded and can exceed the real width
+      const availableWidth = this.$store.getters['globals/getContentWidth'] - 33
+      const columns = Math.max(2, Math.floor(availableWidth / (minCardWidth + cardPadding)))
+      return Math.floor(availableWidth / columns - cardPadding)
     },
     cardHeight() {
       return this.cardWidth * 1.25
@@ -30,7 +37,6 @@ export default {
   },
   methods: {
     async init() {
-      this.cardWidth = (window.innerWidth - 64) / 2
       if (!this.currentLibraryId) {
         return
       }

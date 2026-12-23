@@ -48,10 +48,21 @@ android {
       ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
   }
+  signingConfigs {
+    // Test key for sideloaded builds, kept in the repo so updates install over each other.
+    // Never use it for anything distributed to other people.
+    debug {
+      storeFile file('fold-test.keystore')
+      storePassword 'fold-test-key'
+      keyAlias 'fold-test'
+      keyPassword 'fold-test-key'
+    }
+  }
   buildTypes {
     debug {
-      applicationIdSuffix ".debug"
-      versionNameSuffix "-debug"
+      signingConfig signingConfigs.debug
+      applicationIdSuffix ".fold"
+      versionNameSuffix "-fold"
       minifyEnabled false
       proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
     }
@@ -98,6 +109,9 @@ dependencies {
   implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:$kotlin_coroutines_version"
 
   implementation "androidx.media:media:$androidx_media_version"
+
+  // Fold posture and hinge position
+  implementation "androidx.window:window:$androidxWindowVersion"
 
   // Exo Player
   if (findProject(':exoplayer-library-core') != null) {

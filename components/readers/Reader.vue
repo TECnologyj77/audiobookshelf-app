@@ -273,11 +273,12 @@ import { READER_PALETTES } from '@/components/readers/EpubReader.vue'
 import { buildSyncMap, saveSyncAnchors } from '@/utils/readAlong'
 import { itemHasAudio, getAuthorNames } from '@/utils/editions'
 
+// Accents are the app's brass (--color-brass)
 const UI_PALETTES = {
-  light: { surface: '#f7f7f7', track: 'rgba(0,0,0,0.08)', border: 'rgba(0,0,0,0.12)', accent: '#1a73e8', onAccent: '#ffffff' },
+  light: { surface: '#f7f7f7', track: 'rgba(0,0,0,0.08)', border: 'rgba(0,0,0,0.12)', accent: '#846220', onAccent: '#ffffff' },
   sepia: { surface: '#ede3cc', track: 'rgba(91,70,54,0.12)', border: 'rgba(91,70,54,0.2)', accent: '#9c5b2e', onAccent: '#fff8ee' },
-  dark: { surface: '#2e2e2e', track: 'rgba(255,255,255,0.1)', border: 'rgba(255,255,255,0.12)', accent: '#8ab4f8', onAccent: '#0b1d3a' },
-  black: { surface: '#141414', track: 'rgba(255,255,255,0.1)', border: 'rgba(255,255,255,0.12)', accent: '#8ab4f8', onAccent: '#0b1d3a' }
+  dark: { surface: '#2e2e2e', track: 'rgba(255,255,255,0.1)', border: 'rgba(255,255,255,0.12)', accent: '#d4af6a', onAccent: '#241f1a' },
+  black: { surface: '#141414', track: 'rgba(255,255,255,0.1)', border: 'rgba(255,255,255,0.12)', accent: '#d4af6a', onAccent: '#241f1a' }
 }
 
 const DEFAULT_SETTINGS = {
