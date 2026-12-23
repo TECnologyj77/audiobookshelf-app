@@ -234,6 +234,15 @@ export default {
       await this.$store.dispatch('libraries/fetch', this.currentLibraryId)
       this.$eventBus.$emit('library-changed')
       this.inittingLibraries = false
+      this.scheduleEditionsIndex()
+    },
+    scheduleEditionsIndex() {
+      // Find ebook/audiobook editions of the same title across libraries (cached for hours, built in the background)
+      this.$store.dispatch('editions/loadIndexFromStorage')
+      clearTimeout(this.editionsIndexTimeout)
+      this.editionsIndexTimeout = setTimeout(() => {
+        this.$store.dispatch('editions/buildIndex').catch((error) => console.warn('[default] editions index failed', error))
+      }, 8000)
     },
     async syncLocalSessions(isFirstSync) {
       if (!this.user) {

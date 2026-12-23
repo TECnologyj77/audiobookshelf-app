@@ -66,6 +66,11 @@
       <span class="material-symbols text-2xl text-success">download_done</span>
     </div>
 
+    <!-- Linked edition: the other format of this title is in the library -->
+    <div v-if="linkedEditionIcon && !isSelectionMode" class="absolute z-10 rounded-full bg-black/80 text-white flex items-center justify-center box-shadow-md" :style="{ left: 0.375 * sizeMultiplier + 'rem', bottom: 0.5 * sizeMultiplier + 'rem', width: 1.5 * sizeMultiplier + 'rem', height: 1.5 * sizeMultiplier + 'rem' }" :aria-label="linkedEditionLabel">
+      <span class="material-symbols" :style="{ fontSize: 0.95 * sizeMultiplier + 'rem' }">{{ linkedEditionIcon }}</span>
+    </div>
+
     <!-- Error widget -->
     <div v-if="showError" :style="{ height: 1.5 * sizeMultiplier + 'rem', width: 2.5 * sizeMultiplier + 'rem' }" class="bg-error rounded-r-full shadow-md flex items-center justify-end border-r border-b border-red-300 absolute bottom-4 left-0 z-10">
       <span class="material-symbols text-red-100 pr-1" :style="{ fontSize: 0.875 * sizeMultiplier + 'rem' }">priority_high</span>
@@ -183,6 +188,21 @@ export default {
     },
     hasEbook() {
       return this.media.ebookFile
+    },
+    linkedEditionEntry() {
+      if (this.isPodcast || this.isLocal || !this.libraryItemId) return null
+      return this.store.getters['editions/getIndexEntry'](this.libraryItemId)
+    },
+    linkedEditionIcon() {
+      const entry = this.linkedEditionEntry
+      if (!entry) return null
+      const selfHasAudio = !!(this.numTracks || this.media.numAudioFiles || this.media.duration)
+      if (entry.otherHasAudio && !selfHasAudio) return 'headphones'
+      if (entry.otherHasEbook && !this.hasEbook && !this.media.ebookFormat) return 'auto_stories'
+      return null
+    },
+    linkedEditionLabel() {
+      return this.linkedEditionIcon === 'headphones' ? this.$strings.LabelHasAudiobookEdition : this.$strings.LabelHasEbookEdition
     },
     numTracks() {
       return this.media.numTracks
