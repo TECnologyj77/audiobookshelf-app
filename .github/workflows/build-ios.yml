@@ -1,18 +1,8 @@
 name: Build iOS
 
+# Started by hand (Actions > Build iOS > Run workflow): macOS runners are often not available
 on:
-  push:
-    paths-ignore:
-      - 'android/**'
-      - '.github/workflows/build-apk.yml'
-      - '.github/workflows/deploy-apk.yml'
-      - 'readme.md'
-  pull_request:
-    paths-ignore:
-      - 'android/**'
-      - '.github/workflows/build-apk.yml'
-      - '.github/workflows/deploy-apk.yml'
-      - 'readme.md'
+  workflow_dispatch:
 
 permissions:
   contents: read

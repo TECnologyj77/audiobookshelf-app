@@ -10,6 +10,8 @@ on:
 
 jobs:
   build:
+    # Nowhere to publish to while GitHub Pages is turned off for the repository
+    if: github.event.repository.has_pages
     runs-on: ubuntu-latest
     steps:
       - name: checkout sources
