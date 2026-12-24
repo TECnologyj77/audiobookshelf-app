@@ -330,6 +330,14 @@ export default ({ store, app }, inject) => {
    * Listen for url open events for the app. This handles both custom URL scheme links as well as URLs your app handles
    */
   App.addListener('appUrlOpen', (data) => {
+    // audiobookshelf://item/<libraryItemId> opens that item, audiobookshelf-fold:// in the Fold build. The default
+    // layout opens it once the server connection has been tried, since a link can also be what starts the app.
+    const libraryItemId = data.url?.match(/^audiobookshelf(?:-fold)?:\/\/item\/([\w-]+)\/?(?:[?#].*)?$/)?.[1]
+    if (libraryItemId) {
+      store.commit('setPendingItemLink', libraryItemId)
+      eventBus.$emit('item-link')
+      return
+    }
     eventBus.$emit('url-open', data.url)
   })
 }

@@ -29,7 +29,8 @@ export const state = () => ({
   isNetworkListenerInit: false,
   serverSettings: null,
   lastBookshelfScrollData: {},
-  lastItemScrollData: {}
+  lastItemScrollData: {},
+  pendingItemLink: null // Library item id from an audiobookshelf://item/<id> link, until it is opened
 })
 
 export const getters = {
@@ -130,6 +131,9 @@ export const actions = {
 export const mutations = {
   setDeviceData(state, deviceData) {
     state.deviceData = deviceData
+  },
+  setPendingItemLink(state, libraryItemId) {
+    state.pendingItemLink = libraryItemId
   },
   setLastBookshelfScrollData(state, { scrollTop, path, name }) {
     state.lastBookshelfScrollData[name] = { scrollTop, path }
