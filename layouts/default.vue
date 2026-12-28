@@ -29,7 +29,8 @@ export default {
       disconnectTime: 0,
       socketDisconnectedTime: 0,
       timeLostFocus: 0,
-      currentLang: null
+      currentLang: null,
+      canOpenItemLinks: false
     }
   },
   watch: {
@@ -357,6 +358,31 @@ export default {
         this.$eventBus.$emit('device-focus-update', false)
       }
     },
+    /** Opens the item from an audiobookshelf://item/<libraryItemId> link, if one is waiting */
+    async openPendingItemLink() {
+      const libraryItemId = this.$store.state.pendingItemLink
+      if (!libraryItemId || !this.canOpenItemLinks) return
+      this.$store.commit('setPendingItemLink', null)
+
+      let itemId = libraryItemId
+      if (!this.$store.state.user.serverConnectionConfig) {
+        // Without a server only a downloaded copy can be opened
+        const localLibraryItem = await this.$db.getLocalLibraryItemByLId(libraryItemId)
+        if (!localLibraryItem) {
+          this.$toast.error(this.$strings.MessageAudiobookshelfServerNotConnected)
+          return
+        }
+        itemId = localLibraryItem.id
+      }
+
+      // Anything covering the page would hide the item
+      if (this.$store.state.globals.isModalOpen) this.$eventBus.$emit('close-modal')
+      if (this.$store.state.showReader) this.$eventBus.$emit('close-ebook')
+      if (this.$store.state.playerIsFullscreen) this.$eventBus.$emit('minimize-player')
+
+      // Rejects when the item is already open
+      this.$router.push(`/item/${itemId}`).catch(() => {})
+    },
     changeLanguage(code) {
       console.log('Changed lang', code)
       this.currentLang = code
@@ -365,6 +391,7 @@ export default {
   },
   async mounted() {
     this.$eventBus.$on('change-lang', this.changeLanguage)
+    this.$eventBus.$on('item-link', this.openPendingItemLink)
     document.addEventListener('visibilitychange', this.visibilityChanged)
 
     this.$socket.on('user_updated', this.userUpdated)
@@ -391,16 +418,24 @@ export default {
         await this.attemptConnection()
       }
 
+      this.canOpenItemLinks = true
+      this.openPendingItemLink()
+
       await this.syncLocalSessions(true)
 
       this.hasMounted = true
 
       AbsLogger.info({ tag: 'default', message: 'mounted: fully initialized' })
       this.$eventBus.$emit('abs-ui-ready')
+    } else {
+      // Back from the connect page, which has its own layout
+      this.canOpenItemLinks = true
+      this.openPendingItemLink()
     }
   },
   beforeDestroy() {
     this.$eventBus.$off('change-lang', this.changeLanguage)
+    this.$eventBus.$off('item-link', this.openPendingItemLink)
     document.removeEventListener('visibilitychange', this.visibilityChanged)
     this.$socket.off('user_updated', this.userUpdated)
     this.$socket.off('user_media_progress_updated', this.userMediaProgressUpdated)
