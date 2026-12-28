@@ -120,14 +120,15 @@
           <div ref="readyTrack" class="h-full bg-track-buffered absolute top-0 left-0 rounded-full pointer-events-none" />
           <div ref="bufferedTrack" class="h-full bg-track absolute top-0 left-0 rounded-full pointer-events-none" />
           <div ref="playedTrack" class="h-full bg-track-cursor absolute top-0 left-0 rounded-full pointer-events-none" />
-          <div ref="trackCursor" class="h-7 w-7 rounded-full absolute pointer-events-auto flex items-center justify-center" :style="{ top: '-11px' }" :class="{ 'opacity-0': playerSettings.lockUi || !showFullscreen }" @touchstart="touchstartCursor">
-            <div class="bg-track-cursor rounded-full w-3.5 h-3.5 pointer-events-none" />
-          </div>
         </div>
         <template v-if="showFullscreen">
             <span v-for="tick in mainTrackChapterTicks" :key="`tick-${tick}`" class="absolute top-0 h-full w-0.5 bg-black/60 pointer-events-none" :style="{ left: tick + '%' }" />
             <span v-for="mark in mainTrackBookmarks" :key="`mark-${mark}`" class="player-bookmark-mark" :style="{ left: mark + '%' }" />
           </template>
+          <!-- Drag handle: sits outside the track so its overflow-hidden does not clip it -->
+          <div v-show="showFullscreen && !playerSettings.lockUi" ref="trackCursor" class="player-track-cursor" @touchstart="touchstartCursor" @click.stop>
+            <div ref="trackCursorThumb" class="player-track-thumb bg-track-cursor" :class="{ 'is-dragging': isDraggingCursor }" />
+          </div>
         </div>
       </div>
     </div>
@@ -149,6 +150,10 @@ import { Dialog } from '@capacitor/dialog'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import WrappingMarquee from '@/assets/WrappingMarquee.js'
 import jumpLabelMixin from '@/mixins/jumpLabel'
+
+// Keep in sync with .player-track-cursor and .player-track-thumb
+const TRACK_CURSOR_SIZE = 48
+const TRACK_THUMB_SIZE = 16
 
 export default {
   props: {
@@ -693,15 +698,25 @@ export default {
         this.$refs.bufferedTrack.style.width = bufferedPercentWidth + '%'
       }
 
-      if (this.$refs.trackCursor && this.$refs.track) {
-        const trackWidth = this.$refs.track.clientWidth
-        this.$refs.trackCursor.style.left = Math.round(percentDone * trackWidth) - 14 + 'px'
-      }
+      this.updateTrackCursor(percentDone)
 
       if (this.playerSettings.useChapterTrack) {
         if (this.$refs.totalPlayedTrack) this.$refs.totalPlayedTrack.style.width = totalPercentDone * 100 + '%'
         if (this.$refs.totalBufferedTrack) this.$refs.totalBufferedTrack.style.width = totalBufferedPercent * 100 + '%'
       }
+    },
+    updateTrackCursor(percentDone) {
+      if (!this.$refs.trackCursor || !this.$refs.trackCursorThumb || !this.$refs.track) return
+
+      const trackWidth = this.$refs.track.clientWidth
+      const thumbCenter = Math.round(Math.min(1, Math.max(0, percentDone || 0)) * trackWidth)
+
+      // Center the touch target on the thumb, but at the ends of the track shift it inward
+      // so that it stays clear of the screen edges where the system back gesture starts
+      const maxLeft = trackWidth + TRACK_THUMB_SIZE / 2 - TRACK_CURSOR_SIZE
+      const cursorLeft = Math.max(-TRACK_THUMB_SIZE / 2, Math.min(maxLeft, thumbCenter - TRACK_CURSOR_SIZE / 2))
+      this.$refs.trackCursor.style.left = cursorLeft + 'px'
+      this.$refs.trackCursorThumb.style.left = thumbCenter - cursorLeft - TRACK_THUMB_SIZE / 2 + 'px'
     },
     seek(time) {
       if (this.showLoadingState) return
@@ -717,17 +732,21 @@ export default {
       AbsAudioPlayer.seek({ value: time })
 
       if (this.$refs.playedTrack) {
-        const perc = time / this.totalDuration
+        let perc = time / this.totalDuration
+        if (this.playerSettings.useChapterTrack && this.currentChapter) {
+          perc = Math.min(1, Math.max(0, (time - this.currentChapter.start) / this.currentChapterDuration))
+        }
         this.$refs.playedTrack.style.width = perc * 100 + '%'
+        this.updateTrackCursor(perc)
 
         this.$refs.playedTrack.classList.remove('bg-gray-200')
         this.$refs.playedTrack.classList.add('bg-yellow-300')
       }
     },
-    async touchstartCursor(e) {
+    touchstartCursor(e) {
       if (!e || !e.touches || !this.$refs.track || !this.showFullscreen || this.playerSettings.lockUi) return
 
-      await this.$hapticsImpact()
+      this.$hapticsImpact()
       this.isDraggingCursor = true
       this.draggingTouchStartX = e.touches[0].pageX
       this.draggingTouchStartTime = this.currentTime
@@ -813,6 +832,15 @@ export default {
           this.expandToFullscreen()
         }
       }
+    },
+    touchcancel() {
+      // The system took over the touch (e.g. back gesture), drop the drag without seeking
+      this.touchStartTime = 0
+      this.touchStartY = 0
+      if (!this.isDraggingCursor) return
+      this.isDraggingCursor = false
+      this.updateTimestamp()
+      this.updateTrack()
     },
     touchmove(e) {
       if (!this.isDraggingCursor || !e.touches) return
@@ -1128,6 +1156,7 @@ export default {
     this.$eventBus.$on('expand-player', this.expandToFullscreen)
     document.body.addEventListener('touchstart', this.touchstart, { passive: false })
     document.body.addEventListener('touchend', this.touchend)
+    document.body.addEventListener('touchcancel', this.touchcancel)
     document.body.addEventListener('touchmove', this.touchmove)
     this.$nextTick(this.init)
   },
@@ -1151,6 +1180,7 @@ export default {
     this.$eventBus.$off('expand-player', this.expandToFullscreen)
     document.body.removeEventListener('touchstart', this.touchstart)
     document.body.removeEventListener('touchend', this.touchend)
+    document.body.removeEventListener('touchcancel', this.touchcancel)
     document.body.removeEventListener('touchmove', this.touchmove)
 
     if (AbsAudioPlayer.removeAllListeners) {
@@ -1250,6 +1280,28 @@ export default {
   border-radius: 50%;
   background-color: rgb(var(--color-brass));
   pointer-events: none;
+}
+.player-track-cursor {
+  position: absolute;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin-top: -24px;
+  pointer-events: auto;
+  touch-action: none;
+}
+.player-track-thumb {
+  position: absolute;
+  top: 16px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #00000080;
+  pointer-events: none;
+  transition: transform 0.15s ease;
+}
+.player-track-thumb.is-dragging {
+  transform: scale(1.4);
 }
 .player-chapters-pane {
   left: 25px;
